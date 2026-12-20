@@ -1,13 +1,13 @@
 /* ==========================================================================
    Frost Valve: Bimetallic Simulation
-   Phase 4: Heat Calculation and Exact Matching
+   Phase 6: Level 1 – Frozen Initiation
 
    File map
      1. CONFIG & constants
      2. Game state (custom state variables)
      3. Input (keyboard + mouse)
      4. Renderer (responsive canvas, world <-> screen)
-     5. Drawing helpers (BimetalStrip)  <-- EXPANDED
+     5. Drawing helpers (BimetalStrip)
      6. Environment (cryogenic vault backdrop)
      7. Levels (base class, registry, manager)
      8. Scenes & HUD
@@ -30,7 +30,6 @@
     floorY: 520,
     door: { x: 820, y: 310, r: 210 },
     tempRangeC: { min: -196, max: -40 },
-    // Phase 3: strip system constants
     strip: {
       bendSpeed: 2.2,
       bendMax: 1.1,
@@ -40,16 +39,21 @@
       selectRadius: 60,
       hoverRadius: 70,
     },
-    // Phase 4: heat calculation & matching
+    // Phase 6: temperature scale — 0..100 intuitive scale
+    tempScale: {
+      min: 0,
+      max: 100,
+      targetDefault: 60,
+    },
     heat: {
-      increments: 13,          // number of discrete heat steps (0..12)
-      stepValue: 0.0833,       // ~1/12, normalized per step
-      bendPerStep: 0.092,      // bend radians per heat step
-      tolerance: 0.001,        // exact match epsilon
-      targetSteps: {
-        min: 0,
-        max: 12,
-      },
+      increments: 13,
+      tolerance: 0.001,
+    },
+    moves: {
+      initial: 12,
+      refundOnExact: 1,
+      warningThreshold: 2,
+      consumeCooldown: 0.18,
     },
     colors: {
       abyss: '#050d16',
@@ -77,13 +81,23 @@
       stripShadow: '#050d16',
       heatCold: '#4ab8e0',
       heatWarm: '#d4824a',
-      // Phase 4 additions
       matchGreen: '#4ade80',
       matchGreenGlow: '#86efac',
       mismatchRed: '#ff6a57',
       mismatchRedGlow: '#ff9a8a',
       targetMarker: '#fbbf24',
       targetMarkerGlow: '#fde68a',
+      moveNormal: '#9be7ff',
+      moveWarning: '#fbbf24',
+      moveCritical: '#ff6a57',
+      moveRefund: '#4ade80',
+      moveConsume: '#ff6a57',
+      // Phase 6 additions
+      tutorialBg: 'rgba(8, 20, 34, 0.9)',
+      tutorialBorder: 'rgba(155, 231, 255, 0.6)',
+      tutorialAccent: '#9be7ff',
+      completeGreen: '#4ade80',
+      completeGreenGlow: '#86efac',
     },
     font: '"Bahnschrift","DIN Alternate","Arial Narrow","Helvetica Neue",Arial,sans-serif',
   });
@@ -101,6 +115,8 @@
     TITLE: 'title',
     PLAYING: 'playing',
     PAUSED: 'paused',
+    GAME_OVER: 'gameover',
+    LEVEL_COMPLETE: 'levelcomplete',
   });
 
   function createSession() {
@@ -109,15 +125,21 @@
       levelIndex: 0,
       score: 0,
       temperature: 0,
-      pressure: 0,
-      valveOpen: 0,
       selectedStrip: -1,
       strips: [],
-      // Phase 4: latch matching state
       latches: [],
-      activeLatch: -1,
-      matchFeedback: null,     // { type: 'success'|'fail', timer: number }
+      matchFeedback: null,
       matchCount: 0,
+      movesRemaining: CONFIG.moves.initial,
+      movesMax: CONFIG.moves.initial,
+      moveConsumeTimer: 0,
+      movePulse: 0,
+      moveRefundFlash: 0,
+      pendingGameOver: false,
+      gameOverReason: null,
+      levelComplete: false,
+      tutorialStep: 0,        // Phase 6: tutorial progression
+      tutorialComplete: false,
     };
   }
 
@@ -189,13 +211,15 @@
       switch (e.code) {
         case 'Enter':
           if (game.state === GameState.TITLE && !onButton) startGame();
+          else if (game.state === GameState.GAME_OVER && !onButton) restartGame();
+          else if (game.state === GameState.LEVEL_COMPLETE && !onButton) nextLevel();
           break;
         case 'Escape':
         case 'KeyP':
           togglePause();
           break;
         case 'KeyR':
-          if (game.state === GameState.PLAYING || game.state === GameState.PAUSED) restartGame();
+          if (game.state === GameState.PLAYING || game.state === GameState.PAUSED || game.state === GameState.GAME_OVER) restartGame();
           break;
         case 'KeyE':
         case 'Space':
@@ -310,45 +334,48 @@
   };
 
   /* ------------------------------------------------------------------------
-     5. DRAWING HELPERS (Phase 4 - expanded BimetalStrip)
+     5. DRAWING HELPERS
      ------------------------------------------------------------------------ */
 
   const lerp = (a, b, t) => a + (b - a) * t;
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
-  // Phase 4: Heat calculation helpers
+  // Phase 6: Heat calculation — 0..100 scale
   const HeatCalc = {
-    /** Convert a discrete step (0..increments) to normalized heat value. */
+    /** Convert a discrete step (0..increments-1) to normalized heat (-1..+1). */
     stepToHeat(step) {
       return (step / (CONFIG.heat.increments - 1)) * 2 - 1;
     },
 
-    /** Convert normalized heat to nearest discrete step. */
+    /** Convert normalized heat (-1..+1) to nearest discrete step. */
     heatToStep(heat) {
       const norm = (clamp(heat, -1, 1) + 1) / 2;
       return Math.round(norm * (CONFIG.heat.increments - 1));
     },
 
-    /** Check if two heat values are an exact match. */
+    /** Check exact match. */
     isExactMatch(heatA, heatB) {
       return Math.abs(heatA - heatB) <= CONFIG.heat.tolerance;
     },
 
-    /** Convert normalized heat to Celsius display. */
-    heatToCelsius(heat) {
-      const { min, max } = CONFIG.tempRangeC;
+    /** Convert normalized heat to 0..100 temperature scale. */
+    heatToTemp(heat) {
+      const { min, max } = CONFIG.tempScale;
       return Math.round(lerp(min, max, (clamp(heat, -1, 1) + 1) / 2));
+    },
+
+    /** Convert 0..100 temperature to normalized heat. */
+    tempToHeat(temp) {
+      const { min, max } = CONFIG.tempScale;
+      return clamp(((temp - min) / (max - min)) * 2 - 1, -1, 1);
     },
 
     /** Format heat as temperature string. */
     formatTemp(heat) {
-      return `${this.heatToCelsius(heat)}°C`;
+      return `${this.heatToTemp(heat)}°`;
     },
   };
 
-  /**
-   * Phase 4: Interactive BimetalStrip with exact heat matching
-   */
   class BimetalStrip {
     constructor({ x, y, length = 300, thickness = 18, segments = 28, id = 0, initialHeat = 0, targetHeat = 0 }) {
       this.x = x;
@@ -361,7 +388,7 @@
       this.bend = 0;
       this.targetBend = 0;
       this.heat = initialHeat;
-      this.targetHeat = targetHeat;   // Phase 4: target heat for latch
+      this.targetHeat = targetHeat;
       this.selected = false;
       this.hovered = false;
       this.bendingLeft = false;
@@ -369,10 +396,12 @@
       this.bendVelocity = 0;
       this.glowIntensity = 0;
 
-      // Phase 4: match state
-      this.matchState = 'none';       // 'none' | 'success' | 'fail'
+      this.matchState = 'none';
       this.matchTimer = 0;
-      this.latched = false;           // true once latch activated
+      this.latched = false;
+
+      // Phase 6: move consumption tracking
+      this.lastBendStep = HeatCalc.heatToStep(initialHeat);
 
       this._cachedPoints = null;
       this._bounds = null;
@@ -382,6 +411,7 @@
       this.bend = clamp(bend, -CONFIG.strip.bendMax, CONFIG.strip.bendMax);
       this.targetBend = this.bend;
       this.heat = clamp(this.bend / CONFIG.strip.bendMax, -1, 1);
+      this.lastBendStep = HeatCalc.heatToStep(this.heat);
     }
 
     setTemperature(t) {
@@ -403,41 +433,33 @@
       this.bendingRight = false;
     }
 
-    /** Phase 4: Trigger match feedback. */
     setMatchFeedback(type) {
       this.matchState = type;
       this.matchTimer = type === 'success' ? 1.2 : 0.8;
     }
 
-    /** Phase 4: Snap to nearest discrete heat step. */
-    snapToStep() {
-      const step = HeatCalc.heatToStep(this.heat);
-      const snappedHeat = HeatCalc.stepToHeat(step);
-      const snappedBend = snappedHeat * CONFIG.strip.bendMax;
-      this.bend = snappedBend;
-      this.targetBend = snappedBend;
-      this.heat = snappedHeat;
-      this.bendVelocity = 0;
-    }
-
-    /** Phase 4: Check if this strip's heat matches its target. */
     isExactMatch() {
       return HeatCalc.isExactMatch(this.heat, this.targetHeat);
     }
 
-    /** Phase 4: Get the step value of current heat. */
     getStep() {
       return HeatCalc.heatToStep(this.heat);
     }
 
-    /** Phase 4: Get target step value. */
     getTargetStep() {
       return HeatCalc.heatToStep(this.targetHeat);
     }
 
-    update(dt) {
-      // Keyboard bending (only if not latched)
-      if (!this.latched) {
+    hasChangedStep() {
+      return this.getStep() !== this.lastBendStep;
+    }
+
+    consumeStep() {
+      this.lastBendStep = this.getStep();
+    }
+
+    update(dt, canBend = true) {
+      if (!this.latched && canBend) {
         if (this.bendingLeft) {
           this.targetBend -= CONFIG.strip.bendSpeed * dt;
         }
@@ -447,7 +469,6 @@
         this.targetBend = clamp(this.targetBend, -CONFIG.strip.bendMax, CONFIG.strip.bendMax);
       }
 
-      // Smooth spring animation
       const stiffness = 180;
       const damping = 18;
       const displacement = this.targetBend - this.bend;
@@ -459,7 +480,6 @@
       this.bend = clamp(this.bend, -CONFIG.strip.bendMax, CONFIG.strip.bendMax);
       this.heat = clamp(this.bend / CONFIG.strip.bendMax, -1, 1);
 
-      // Phase 4: Update match feedback timer
       if (this.matchTimer > 0) {
         this.matchTimer -= dt;
         if (this.matchTimer <= 0) {
@@ -525,7 +545,6 @@
 
       ctx.save();
 
-      // Phase 4: Match feedback glow
       if (this.matchState === 'success') {
         const pulse = 0.5 + 0.5 * Math.sin(game.clock * 12);
         ctx.shadowColor = c.matchGreenGlow;
@@ -547,7 +566,6 @@
         ctx.shadowBlur = 0;
       }
 
-      // Selection/hover highlight
       if (this.selected || this.hovered) {
         const highlightColor = this.selected ? c.stripSelected : c.stripHover;
         const highlightAlpha = this.selected ? 0.25 + this.glowIntensity * 0.15 : 0.15;
@@ -561,31 +579,26 @@
         ctx.restore();
       }
 
-      // Temperature glow
       const heatGlowColor = heat < 0 ? c.heatCold : c.heatWarm;
       ctx.shadowColor = heatGlowColor;
       ctx.shadowBlur = 8 + Math.abs(heat) * 22;
 
-      // Steel layer
       this._layer(ctx, pts, -h, 0);
       ctx.fillStyle = c.steel;
       ctx.fill();
 
-      // Copper layer
       this._layer(ctx, pts, 0, h);
       ctx.fillStyle = c.copper;
       ctx.fill();
 
       ctx.shadowBlur = 0;
 
-      // Seam
       ctx.beginPath();
       pts.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
       ctx.strokeStyle = 'rgba(5, 13, 22, 0.55)';
       ctx.lineWidth = 1.5;
       ctx.stroke();
 
-      // Bend indicator arrows
       if (this.bendingLeft || this.bendingRight) {
         const tip = pts[pts.length - 1];
         const dir = this.bendingLeft ? -1 : 1;
@@ -604,7 +617,6 @@
         ctx.restore();
       }
 
-      // Fixed mount
       ctx.fillStyle = c.hullLight;
       ctx.strokeStyle = this.selected ? c.stripSelected : c.ice;
       ctx.lineWidth = this.selected ? 3 : 2;
@@ -619,10 +631,8 @@
       ctx.arc(this.x - 13, this.y + h + 4, 2.5, 0, Math.PI * 2);
       ctx.fill();
 
-      // Phase 4: Heat value label with target marker
       this._renderHeatLabel(ctx, pts, heat);
 
-      // Selection ring
       if (this.selected) {
         ctx.strokeStyle = c.stripSelected;
         ctx.lineWidth = 2;
@@ -636,15 +646,14 @@
       ctx.restore();
     }
 
-    /** Phase 4: Draw heat bar with target marker and match indicator. */
     _renderHeatLabel(ctx, pts, heat) {
       const c = CONFIG.colors;
       const tip = pts[pts.length - 1];
       const labelX = tip.x + 16;
       const labelY = tip.y - 10;
 
-      const tempC = HeatCalc.heatToCelsius(heat);
-      const targetC = HeatCalc.heatToCelsius(this.targetHeat);
+      const temp = HeatCalc.heatToTemp(heat);
+      const targetTemp = HeatCalc.heatToTemp(this.targetHeat);
 
       const barW = 70;
       const barH = 10;
@@ -653,11 +662,9 @@
 
       ctx.save();
 
-      // Background
       ctx.fillStyle = 'rgba(5, 13, 22, 0.82)';
       ctx.fillRect(barX - 4, barY - 20, barW + 8, barH + 30);
 
-      // Bar fill
       const fillFrac = (heat + 1) / 2;
       const barGrad = ctx.createLinearGradient(barX, 0, barX + barW, 0);
       barGrad.addColorStop(0, c.heatCold);
@@ -666,7 +673,6 @@
       ctx.fillStyle = barGrad;
       ctx.fillRect(barX, barY, barW * fillFrac, barH);
 
-      // Phase 4: Target marker on bar
       const targetFrac = (this.targetHeat + 1) / 2;
       const targetX = barX + barW * targetFrac;
       ctx.strokeStyle = this.isExactMatch() ? c.matchGreen : c.targetMarker;
@@ -676,7 +682,6 @@
       ctx.lineTo(targetX, barY + barH + 4);
       ctx.stroke();
 
-      // Target marker triangle
       ctx.fillStyle = this.isExactMatch() ? c.matchGreen : c.targetMarker;
       ctx.beginPath();
       ctx.moveTo(targetX, barY - 4);
@@ -685,29 +690,25 @@
       ctx.closePath();
       ctx.fill();
 
-      // Bar border
       ctx.strokeStyle = this.isExactMatch() ? c.matchGreen
         : this.matchState === 'fail' ? c.mismatchRed
         : this.selected ? c.stripSelected : 'rgba(155, 231, 255, 0.5)';
       ctx.lineWidth = this.selected || this.isExactMatch() ? 2 : 1;
       ctx.strokeRect(barX, barY, barW, barH);
 
-      // Current temperature text
       ctx.font = `600 11px ${CONFIG.font}`;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'bottom';
       ctx.fillStyle = this.isExactMatch() ? c.matchGreen
         : this.selected ? c.stripSelected : c.frost;
-      ctx.fillText(`Now: ${tempC}°C`, barX, barY - 4);
+      ctx.fillText(`Now: ${temp}°`, barX, barY - 4);
 
-      // Target temperature text
       ctx.font = `500 10px ${CONFIG.font}`;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'top';
       ctx.fillStyle = this.isExactMatch() ? c.matchGreen : c.targetMarker;
-      ctx.fillText(`Target: ${targetC}°C`, barX, barY + barH + 4);
+      ctx.fillText(`Target: ${targetTemp}°`, barX, barY + barH + 4);
 
-      // Phase 4: Step indicator
       const curStep = this.getStep();
       const tgtStep = this.getTargetStep();
       ctx.font = `500 9px ${CONFIG.font}`;
@@ -733,7 +734,6 @@
     }
   }
 
-  /** Creates the strip that sits across the vault door's dial. */
   function createDoorStrip() {
     const { x, y } = CONFIG.door;
     return new BimetalStrip({ x: x - 150, y, length: 300, thickness: 18, id: 0 });
@@ -793,13 +793,11 @@
 
     render(ctx, temperature) {
       const v = Renderer.view;
-      const c = CONFIG.colors;
       const floorY = CONFIG.floorY;
       const vw = v.right - v.left;
       const vh = v.bottom - v.top;
       const heat = clamp((temperature + 1) / 2, 0, 1);
 
-      // 1. Wall base
       const wall = ctx.createLinearGradient(0, v.top, 0, floorY);
       wall.addColorStop(0, '#06111e');
       wall.addColorStop(0.35, '#0a1a2c');
@@ -808,30 +806,16 @@
       ctx.fillStyle = wall;
       ctx.fillRect(v.left, v.top, vw, floorY - v.top);
 
-      // 2. Icy metallic wall panels
       this._drawWallPanels(ctx, v, floorY);
-
-      // 3. Ceiling pipes
       this._drawPipe(ctx, v, 55, 14, 0);
       this._drawPipe(ctx, v, 82, 20, 1);
       this._drawPipe(ctx, v, 112, 10, 2);
-
-      // 4. Cooling machines
       this._drawCoolingMachines(ctx, v, floorY);
-
-      // 5. Circuit pathways
       this._drawCircuitPathways(ctx, v, floorY, heat);
-
-      // 6. Thermal control panels
       this._drawThermalControlPanels(ctx, v, floorY, temperature);
-
-      // 7. Vault door
       this._drawVaultDoor(ctx, CONFIG.door.x, CONFIG.door.y, CONFIG.door.r, temperature);
-
-      // 8. Industrial flooring
       this._drawIndustrialFloor(ctx, v, floorY);
 
-      // 9. Floor edge light
       const edgeGlow = ctx.createLinearGradient(0, floorY - 4, 0, floorY + 4);
       edgeGlow.addColorStop(0, 'rgba(155, 231, 255, 0)');
       edgeGlow.addColorStop(0.5, `rgba(155, 231, 255, ${0.35 + this.frostGlow * 0.15})`);
@@ -839,16 +823,10 @@
       ctx.fillStyle = edgeGlow;
       ctx.fillRect(v.left, floorY - 4, vw, 8);
 
-      // 10. Background frost particles
       this._drawParticles(ctx, 'bg');
-
-      // 11. Glowing blue frost effects
       this._drawFrostEffects(ctx, v, floorY, vw, vh, heat);
-
-      // 12. Foreground frost particles
       this._drawParticles(ctx, 'fg');
 
-      // 13. Vignette
       const cx = (v.left + v.right) / 2;
       const cy = (v.top + v.bottom) / 2;
       const vig = ctx.createRadialGradient(cx, cy, Math.min(vw, vh) * 0.35, cx, cy, Math.max(vw, vh) * 0.75);
@@ -1399,7 +1377,7 @@
   };
 
   /* ------------------------------------------------------------------------
-     7. LEVELS (Phase 4 - heat matching system)
+     7. LEVELS (Phase 6 - Level 1: Frozen Initiation)
      ------------------------------------------------------------------------ */
 
   class Level {
@@ -1412,90 +1390,83 @@
     destroy() {}
   }
 
-  class ChamberLevel01 extends Level {
-    static meta = { id: 1, label: 'Chamber 01' };
+  /**
+   * Phase 6: Level 1 — Frozen Initiation
+   * Small tutorial room with two strips and one latch.
+   * Target temperature: 60 (on 0..100 scale).
+   * 12 starting moves.
+   */
+  class FrozenInitiation extends Level {
+    static meta = { id: 1, label: 'Frozen Initiation' };
 
     init() {
-      const doorX = CONFIG.door.x;
-      const doorY = CONFIG.door.y;
-
-      // Phase 4: Create strips with specific target heat values
-      // Target steps: main=6 (0.0), second=9 (+0.5), third=3 (-0.5), fourth=8 (+0.33)
-      const mainStrip = new BimetalStrip({
-        x: doorX - 150,
-        y: doorY,
-        length: 300,
+      // Tutorial room: strips placed in a clean, readable layout.
+      // Strip A: main teaching strip near center-left
+      // Strip B: secondary strip below, for extra practice
+      const stripA = new BimetalStrip({
+        x: 300,
+        y: 290,
+        length: 260,
         thickness: 18,
         id: 0,
-        initialHeat: HeatCalc.stepToHeat(6),   // 0.0
-        targetHeat: HeatCalc.stepToHeat(6),    // target 0.0
+        initialHeat: HeatCalc.tempToHeat(20),     // start at 20°
+        targetHeat: HeatCalc.tempToHeat(60),      // target 60°
       });
-      mainStrip.setBend(HeatCalc.stepToHeat(6) * CONFIG.strip.bendMax);
+      stripA.setBend(HeatCalc.tempToHeat(20) * CONFIG.strip.bendMax);
 
-      const secondStrip = new BimetalStrip({
-        x: doorX - 120,
-        y: doorY + 140,
-        length: 240,
+      const stripB = new BimetalStrip({
+        x: 300,
+        y: 400,
+        length: 220,
         thickness: 16,
         id: 1,
-        initialHeat: HeatCalc.stepToHeat(4),   // -0.33
-        targetHeat: HeatCalc.stepToHeat(9),    // target +0.5
+        initialHeat: HeatCalc.tempToHeat(40),     // start at 40°
+        targetHeat: HeatCalc.tempToHeat(60),      // target 60°
       });
-      secondStrip.setBend(HeatCalc.stepToHeat(4) * CONFIG.strip.bendMax);
+      stripB.setBend(HeatCalc.tempToHeat(40) * CONFIG.strip.bendMax);
 
-      const thirdStrip = new BimetalStrip({
-        x: 180,
-        y: 320,
-        length: 200,
-        thickness: 14,
-        id: 2,
-        initialHeat: HeatCalc.stepToHeat(8),   // +0.33
-        targetHeat: HeatCalc.stepToHeat(3),    // target -0.5
-      });
-      thirdStrip.setBend(HeatCalc.stepToHeat(8) * CONFIG.strip.bendMax);
-
-      const fourthStrip = new BimetalStrip({
-        x: 900,
-        y: 480,
-        length: 180,
-        thickness: 14,
-        id: 3,
-        initialHeat: HeatCalc.stepToHeat(5),   // -0.17
-        targetHeat: HeatCalc.stepToHeat(10),   // target +0.67
-      });
-      fourthStrip.setBend(HeatCalc.stepToHeat(5) * CONFIG.strip.bendMax);
-
-      this.strips = [mainStrip, secondStrip, thirdStrip, fourthStrip];
+      this.strips = [stripA, stripB];
       game.session.strips = this.strips;
       game.session.selectedStrip = -1;
-      game.session.latches = [];
       game.session.matchFeedback = null;
       game.session.matchCount = 0;
+      game.session.movesRemaining = CONFIG.moves.initial;
+      game.session.movesMax = CONFIG.moves.initial;
+      game.session.moveConsumeTimer = 0;
+      game.session.movePulse = 0;
+      game.session.moveRefundFlash = 0;
+      game.session.pendingGameOver = false;
+      game.session.gameOverReason = null;
+      game.session.levelComplete = false;
+      game.session.tutorialStep = 0;
+      game.session.tutorialComplete = false;
 
-      // Phase 4: Create circuit latches (one per strip)
-      this.latches = this.strips.map((strip, i) => ({
-        id: i,
-        strip: strip,
+      // One circuit latch tied to Strip A (the main teaching strip)
+      this.latches = [{
+        id: 0,
+        strip: stripA,
         activated: false,
-        position: { x: strip.x + strip.length + 30, y: strip.y - 30 },
-      }));
+        position: { x: stripA.x + stripA.length + 40, y: stripA.y - 20 },
+        targetTemp: 60,
+      }];
       game.session.latches = this.latches;
-
-      this.valveBox = { x: 980, y: 440, w: 150, h: 60 };
     }
 
     update(dt) {
       const strips = this.strips;
+      const session = game.session;
 
-      // Phase 4: Update match feedback timer
-      if (game.session.matchFeedback) {
-        game.session.matchFeedback.timer -= dt;
-        if (game.session.matchFeedback.timer <= 0) {
-          game.session.matchFeedback = null;
-        }
+      // Timers and pulses
+      if (session.moveConsumeTimer > 0) session.moveConsumeTimer -= dt;
+      if (session.movePulse > 0) session.movePulse = Math.max(0, session.movePulse - dt * 3);
+      if (session.moveRefundFlash > 0) session.moveRefundFlash = Math.max(0, session.moveRefundFlash - dt * 2.5);
+
+      if (session.matchFeedback) {
+        session.matchFeedback.timer -= dt;
+        if (session.matchFeedback.timer <= 0) session.matchFeedback = null;
       }
 
-      // Phase 4: Handle mouse click selection
+      // Mouse selection
       if (Input.mouse.clicked && Input.mouse.inside) {
         const mx = Input.mouse.worldX;
         const my = Input.mouse.worldY;
@@ -1511,80 +1482,119 @@
         for (let i = 0; i < strips.length; i++) {
           strips[i].selected = (i === clickedStrip);
         }
-        game.session.selectedStrip = clickedStrip;
+        session.selectedStrip = clickedStrip;
+
+        // Advance tutorial when a strip is selected
+        if (clickedStrip >= 0 && session.tutorialStep === 0) {
+          session.tutorialStep = 1;
+        }
       }
 
-      // Phase 4: Handle keyboard bending for selected strip
-      const selectedIdx = game.session.selectedStrip;
+      // Keyboard bending
+      const canBend = session.movesRemaining > 0 && game.state === GameState.PLAYING;
+      const selectedIdx = session.selectedStrip;
       if (selectedIdx >= 0 && selectedIdx < strips.length) {
         const strip = strips[selectedIdx];
         const leftDown = Input.isDown('KeyA') || Input.isDown('ArrowLeft');
         const rightDown = Input.isDown('KeyD') || Input.isDown('ArrowRight');
 
-        if (leftDown && !rightDown) {
-          strip.startBendLeft();
-        } else if (rightDown && !leftDown) {
-          strip.startBendRight();
+        if (canBend && !strip.latched) {
+          if (leftDown && !rightDown) strip.startBendLeft();
+          else if (rightDown && !leftDown) strip.startBendRight();
+          else strip.stopBending();
         } else {
           strip.stopBending();
         }
       } else {
-        for (const strip of strips) {
-          strip.stopBending();
+        for (const strip of strips) strip.stopBending();
+      }
+
+      // Update all strips
+      for (const strip of strips) strip.update(dt, canBend);
+
+      // Move consumption
+      if (selectedIdx >= 0 && selectedIdx < strips.length && canBend) {
+        const strip = strips[selectedIdx];
+        if (!strip.latched && strip.hasChangedStep() && session.moveConsumeTimer <= 0) {
+          strip.consumeStep();
+          session.movesRemaining = Math.max(0, session.movesRemaining - 1);
+          session.moveConsumeTimer = CONFIG.moves.consumeCooldown;
+          session.movePulse = 1;
+
+          if (session.tutorialStep < 2) session.tutorialStep = 2;
+
+          if (session.movesRemaining <= 0) {
+            const allLatchesDone = this.latches.every(l => l.activated);
+            if (!allLatchesDone) session.pendingGameOver = true;
+          }
         }
       }
 
-      // Phase 4: Update all strips
-      for (const strip of strips) {
-        strip.update(dt);
+      // Pending game over
+      if (session.pendingGameOver && session.movePulse <= 0.1) {
+        session.pendingGameOver = false;
+        const allLatchesDone = this.latches.every(l => l.activated);
+        if (!allLatchesDone) {
+          session.gameOverReason = 'out_of_moves';
+          setState(GameState.GAME_OVER);
+        }
       }
 
-      // Phase 4: Update hover state
+      // Hover state
       const mx = Input.mouse.worldX;
       const my = Input.mouse.worldY;
       for (let i = 0; i < strips.length; i++) {
         strips[i].hovered = Input.mouse.inside && strips[i].hitTest(mx, my) && i !== selectedIdx;
       }
 
-      // Update session temperature from selected strip (or average)
+      // Session temperature from selected strip or average
       if (selectedIdx >= 0 && selectedIdx < strips.length) {
-        game.session.temperature = strips[selectedIdx].heat;
+        session.temperature = strips[selectedIdx].heat;
       } else {
         let sum = 0;
         for (const s of strips) sum += s.heat;
-        game.session.temperature = sum / strips.length;
+        session.temperature = sum / strips.length;
+      }
+
+      // Tutorial progression: when latch activated → complete
+      if (session.tutorialStep < 3 && this.latches[0].activated) {
+        session.tutorialStep = 3;
+        session.tutorialComplete = true;
       }
     }
 
     render(ctx) {
-      // Phase 4: Render latches first (behind strips)
+      const session = game.session;
+
+      // Latches first
       for (const latch of this.latches) {
         this._renderLatch(ctx, latch);
       }
 
-      // Render all strips
+      // Strips
       for (const strip of this.strips) {
         strip.render(ctx);
       }
 
-      // Placeholder valve outline
-      const b = this.valveBox;
-      ctx.strokeStyle = 'rgba(155, 231, 255, 0.6)';
-      ctx.setLineDash([8, 6]);
-      ctx.lineWidth = 2;
-      ctx.strokeRect(b.x, b.y, b.w, b.h);
-      ctx.setLineDash([]);
+      // Tutorial instructions panel (top-left, below HUD)
+      this._renderTutorialPanel(ctx);
 
-      ctx.fillStyle = 'rgba(230, 245, 251, 0.85)';
-      ctx.font = `600 18px ${CONFIG.font}`;
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'alphabetic';
-      ctx.fillText('Coolant valve (placeholder)', b.x - 10, b.y + b.h + 28);
+      // Selected strip info
+      if (session.selectedStrip >= 0) {
+        const strip = this.strips[session.selectedStrip];
+        this._renderSelectedInfo(ctx, strip);
+      }
 
-      // Phase 4: Instructions
-      ctx.fillStyle = 'rgba(230, 245, 251, 0.6)';
-      ctx.font = `500 15px ${CONFIG.font}`;
-      ctx.fillText('Click a strip, use A / D to bend it. Match the target temperature exactly, then press E / Space to activate the latch.', 70, CONFIG.floorY + 90);
+      // Match feedback banner
+      if (session.matchFeedback) {
+        this._renderMatchFeedback(ctx);
+      }
+
+      // Move panel (top-right)
+      this._renderMovePanel(ctx);
+
+      // Latch counter
+      this._renderLatchCounter(ctx);
 
       // Mouse reticle
       const m = Input.mouse;
@@ -1595,58 +1605,122 @@
         ctx.arc(m.worldX, m.worldY, 12, 0, Math.PI * 2);
         ctx.stroke();
       }
-
-      // Phase 4: Selected strip info panel
-      if (game.session.selectedStrip >= 0) {
-        const strip = this.strips[game.session.selectedStrip];
-        this._renderSelectedInfo(ctx, strip);
-      }
-
-      // Phase 4: Match feedback banner
-      if (game.session.matchFeedback) {
-        this._renderMatchFeedback(ctx);
-      }
-
-      // Phase 4: Match counter
-      this._renderMatchCounter(ctx);
     }
 
     _renderLatch(ctx, latch) {
       const c = CONFIG.colors;
       const p = latch.position;
       const strip = latch.strip;
+      const pulse = 0.5 + 0.5 * Math.sin(game.clock * 4);
 
       // Latch housing
       ctx.fillStyle = latch.activated ? 'rgba(74, 222, 128, 0.3)' : 'rgba(8, 20, 34, 0.9)';
-      ctx.fillRect(p.x - 20, p.y - 20, 40, 40);
+      ctx.fillRect(p.x - 24, p.y - 24, 48, 48);
 
       // Latch border
       ctx.strokeStyle = latch.activated ? c.matchGreen : 'rgba(155, 231, 255, 0.5)';
       ctx.lineWidth = latch.activated ? 3 : 2;
-      ctx.strokeRect(p.x - 20, p.y - 20, 40, 40);
+      ctx.strokeRect(p.x - 24, p.y - 24, 48, 48);
 
       // Latch icon (circle)
       ctx.beginPath();
-      ctx.arc(p.x, p.y, 10, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, 12, 0, Math.PI * 2);
       ctx.fillStyle = latch.activated ? c.matchGreen : 'rgba(155, 231, 255, 0.2)';
       ctx.fill();
       ctx.strokeStyle = latch.activated ? c.matchGreenGlow : 'rgba(155, 231, 255, 0.6)';
       ctx.lineWidth = 2;
       ctx.stroke();
 
+      // Target indicator above latch when not activated
+      if (!latch.activated) {
+        ctx.save();
+        ctx.globalAlpha = 0.7 + pulse * 0.3;
+        ctx.font = `700 11px ${CONFIG.font}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'bottom';
+        ctx.fillStyle = c.targetMarker;
+        ctx.fillText(`TARGET ${latch.targetTemp}°`, p.x, p.y - 30);
+        ctx.restore();
+      }
+
       // Latch label
       ctx.font = `600 10px ${CONFIG.font}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'top';
       ctx.fillStyle = latch.activated ? c.matchGreen : 'rgba(155, 231, 255, 0.7)';
-      ctx.fillText(latch.activated ? 'LATCHED' : 'LATCH', p.x, p.y + 24);
+      ctx.fillText(latch.activated ? 'LATCHED' : 'LATCH', p.x, p.y + 26);
+    }
+
+    /** Phase 6: Tutorial instructions panel — progressive hints. */
+    _renderTutorialPanel(ctx) {
+      const session = game.session;
+      const c = CONFIG.colors;
+
+      const panelX = 20;
+      const panelY = 160;
+      const panelW = 300;
+      const panelH = 150;
+
+      ctx.fillStyle = c.tutorialBg;
+      ctx.fillRect(panelX, panelY, panelW, panelH);
+      ctx.strokeStyle = c.tutorialBorder;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(panelX, panelY, panelW, panelH);
+
+      // Title
+      ctx.font = `700 14px ${CONFIG.font}`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillStyle = c.tutorialAccent;
+      ctx.fillText('HOW TO PLAY', panelX + 12, panelY + 10);
+
+      // Steps
+      const steps = [
+        { step: 0, text: '1. Click a thermal strip to select it.' },
+        { step: 1, text: '2. Press A or D to bend the strip.' },
+        { step: 2, text: '3. Match the target temperature exactly.' },
+        { step: 3, text: '4. Press E / Space to activate the latch.' },
+      ];
+
+      ctx.font = `500 12px ${CONFIG.font}`;
+      const startY = panelY + 34;
+      for (let i = 0; i < steps.length; i++) {
+        const s = steps[i];
+        const completed = session.tutorialStep > s.step;
+        const active = session.tutorialStep === s.step;
+
+        ctx.fillStyle = completed ? c.completeGreen
+          : active ? c.frost
+          : 'rgba(230, 245, 251, 0.45)';
+
+        ctx.fillText(s.text, panelX + 12, startY + i * 22);
+
+        // Checkmark for completed steps
+        if (completed) {
+          ctx.fillStyle = c.completeGreen;
+          ctx.font = `700 12px ${CONFIG.font}`;
+          ctx.fillText('✓', panelX + panelW - 22, startY + i * 22);
+          ctx.font = `500 12px ${CONFIG.font}`;
+        } else if (active) {
+          const pulse = 0.5 + 0.5 * Math.sin(game.clock * 5);
+          ctx.fillStyle = `rgba(251, 191, 36, ${0.5 + pulse * 0.5})`;
+          ctx.beginPath();
+          ctx.arc(panelX + panelW - 16, startY + i * 22 + 6, 5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      // Footer: moves hint
+      ctx.font = `500 10px ${CONFIG.font}`;
+      ctx.fillStyle = 'rgba(230, 245, 251, 0.55)';
+      ctx.fillText('Each bend step costs 1 move. Exact match refunds 1.', panelX + 12, panelY + panelH - 16);
     }
 
     _renderSelectedInfo(ctx, strip) {
       const c = CONFIG.colors;
       const panelW = 240;
       const panelH = 90;
-      const panelX = 20;
+      const panelX = 340;
       const panelY = 160;
 
       ctx.fillStyle = 'rgba(8, 20, 34, 0.85)';
@@ -1659,22 +1733,19 @@
       ctx.textAlign = 'left';
       ctx.textBaseline = 'top';
       ctx.fillStyle = strip.isExactMatch() ? c.matchGreen : c.stripSelected;
-      ctx.fillText(`Strip #${strip.id} — ${strip.latched ? 'LATCHED' : 'Selected'}`, panelX + 10, panelY + 8);
+      ctx.fillText(`Strip #${strip.id + 1} — ${strip.latched ? 'LATCHED' : 'Selected'}`, panelX + 10, panelY + 8);
 
-      // Current temperature
-      const curC = HeatCalc.heatToCelsius(strip.heat);
-      const tgtC = HeatCalc.heatToCelsius(strip.targetHeat);
+      const curT = HeatCalc.heatToTemp(strip.heat);
+      const tgtT = HeatCalc.heatToTemp(strip.targetHeat);
       ctx.font = `700 18px ${CONFIG.font}`;
       ctx.fillStyle = strip.isExactMatch() ? c.matchGreen : c.frost;
-      ctx.fillText(`Now: ${curC}°C`, panelX + 10, panelY + 28);
+      ctx.fillText(`Now: ${curT}°`, panelX + 10, panelY + 28);
 
-      // Target temperature
       ctx.font = `600 14px ${CONFIG.font}`;
       ctx.fillStyle = strip.isExactMatch() ? c.matchGreen : c.targetMarker;
-      ctx.fillText(`Target: ${tgtC}°C`, panelX + 10, panelY + 52);
+      ctx.fillText(`Target: ${tgtT}°`, panelX + 10, panelY + 52);
 
-      // Difference indicator
-      const diff = Math.round(Math.abs(strip.heat - strip.targetHeat) * 100);
+      const diff = Math.abs(curT - tgtT);
       if (strip.isExactMatch()) {
         ctx.font = `700 12px ${CONFIG.font}`;
         ctx.fillStyle = c.matchGreen;
@@ -1682,10 +1753,9 @@
       } else {
         ctx.font = `500 12px ${CONFIG.font}`;
         ctx.fillStyle = 'rgba(230, 245, 251, 0.7)';
-        ctx.fillText(`Δ ${diff}%`, panelX + 130, panelY + 28);
+        ctx.fillText(`Δ ${diff}°`, panelX + 130, panelY + 28);
       }
 
-      // Step info
       ctx.font = `500 11px ${CONFIG.font}`;
       ctx.fillStyle = 'rgba(230, 245, 251, 0.6)';
       ctx.fillText(`Step ${strip.getStep()} / ${strip.getTargetStep()}`, panelX + 10, panelY + 72);
@@ -1697,7 +1767,7 @@
       const alpha = clamp(fb.timer / 0.8, 0, 1);
       const isSuccess = fb.type === 'success';
 
-      const bannerW = 400;
+      const bannerW = 420;
       const bannerH = 60;
       const bannerX = (CONFIG.world.width - bannerW) / 2;
       const bannerY = 240;
@@ -1705,17 +1775,14 @@
       ctx.save();
       ctx.globalAlpha = alpha;
 
-      // Banner background
       ctx.fillStyle = isSuccess ? 'rgba(74, 222, 128, 0.25)' : 'rgba(255, 106, 87, 0.25)';
       ctx.fillRect(bannerX, bannerY, bannerW, bannerH);
 
-      // Banner border
       ctx.strokeStyle = isSuccess ? c.matchGreen : c.mismatchRed;
       ctx.lineWidth = 3;
       ctx.strokeRect(bannerX, bannerY, bannerW, bannerH);
 
-      // Banner text
-      ctx.font = `700 24px ${CONFIG.font}`;
+      ctx.font = `700 22px ${CONFIG.font}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillStyle = isSuccess ? c.matchGreen : c.mismatchRed;
@@ -1728,7 +1795,7 @@
       ctx.restore();
     }
 
-    _renderMatchCounter(ctx) {
+    _renderLatchCounter(ctx) {
       const c = CONFIG.colors;
       const total = this.latches.length;
       const done = this.latches.filter(l => l.activated).length;
@@ -1754,43 +1821,161 @@
       ctx.fillStyle = done === total ? c.matchGreen : c.frost;
       ctx.fillText(`${done} / ${total}`, x + 10, y + 24);
     }
+
+    _renderMovePanel(ctx) {
+      const c = CONFIG.colors;
+      const session = game.session;
+      const moves = session.movesRemaining;
+      const max = session.movesMax;
+      const warn = moves <= CONFIG.moves.warningThreshold && moves > 0;
+      const critical = moves <= 0;
+
+      const x = CONFIG.world.width - 240;
+      const y = 20;
+      const w = 220;
+      const h = 76;
+
+      ctx.fillStyle = 'rgba(8, 20, 34, 0.85)';
+      ctx.fillRect(x, y, w, h);
+
+      let borderColor = 'rgba(155, 231, 255, 0.5)';
+      if (critical) borderColor = c.moveCritical;
+      else if (warn) borderColor = c.moveWarning;
+      else if (session.moveRefundFlash > 0) borderColor = c.moveRefund;
+
+      ctx.strokeStyle = borderColor;
+      ctx.lineWidth = session.movePulse > 0 ? 3 : 2;
+      ctx.strokeRect(x, y, w, h);
+
+      if (session.movePulse > 0) {
+        ctx.save();
+        ctx.globalAlpha = session.movePulse * 0.35;
+        ctx.fillStyle = c.moveConsume;
+        ctx.fillRect(x, y, w, h);
+        ctx.restore();
+      }
+
+      if (session.moveRefundFlash > 0) {
+        ctx.save();
+        ctx.globalAlpha = session.moveRefundFlash * 0.35;
+        ctx.fillStyle = c.moveRefund;
+        ctx.fillRect(x, y, w, h);
+        ctx.restore();
+      }
+
+      ctx.font = `600 11px ${CONFIG.font}`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillStyle = 'rgba(230, 245, 251, 0.7)';
+      ctx.fillText('MOVES REMAINING', x + 10, y + 8);
+
+      ctx.font = `700 26px ${CONFIG.font}`;
+      const countColor = critical ? c.moveCritical
+        : warn ? c.moveWarning
+        : session.moveRefundFlash > 0 ? c.moveRefund
+        : c.frost;
+      ctx.fillStyle = countColor;
+      ctx.fillText(`${moves}`, x + 10, y + 24);
+
+      ctx.font = `500 13px ${CONFIG.font}`;
+      ctx.fillStyle = 'rgba(230, 245, 251, 0.55)';
+      ctx.fillText(`/ ${max}`, x + 10 + (moves >= 10 ? 34 : 22), y + 34);
+
+      const pipX = x + 80;
+      const pipY = y + 30;
+      const pipW = 8;
+      const pipH = 16;
+      const pipGap = 3;
+      for (let i = 0; i < max; i++) {
+        const filled = i < moves;
+        const px = pipX + i * (pipW + pipGap);
+        if (px + pipW > x + w - 8) break;
+        ctx.fillStyle = filled
+          ? (warn ? c.moveWarning : critical ? c.moveCritical : c.moveNormal)
+          : 'rgba(63, 168, 201, 0.2)';
+        ctx.fillRect(px, pipY, pipW, pipH);
+      }
+
+      if (warn && !critical) {
+        const blink = 0.5 + 0.5 * Math.sin(game.clock * 6);
+        ctx.font = `600 10px ${CONFIG.font}`;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'bottom';
+        ctx.fillStyle = `rgba(251, 191, 36, ${0.6 + blink * 0.4})`;
+        ctx.fillText('⚠ LOW MOVES', x + 10, y + h - 6);
+      }
+
+      if (critical) {
+        ctx.font = `700 10px ${CONFIG.font}`;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'bottom';
+        ctx.fillStyle = c.moveCritical;
+        ctx.fillText('✗ NO MOVES LEFT', x + 10, y + h - 6);
+      }
+
+      if (session.moveRefundFlash > 0) {
+        const alpha = clamp(session.moveRefundFlash, 0, 1);
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.font = `700 14px ${CONFIG.font}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = c.moveRefund;
+        ctx.fillText('+1 MOVE REFUNDED', x + w / 2, y - 14);
+        ctx.restore();
+      }
+    }
   }
 
-  /** Phase 4: Try to activate the latch for the selected strip. */
+  /** Phase 6: Try to activate the latch for the selected strip. */
   function tryActivateLatch() {
     const level = LevelManager.current;
     if (!level || !level.latches) return;
 
-    const selectedIdx = game.session.selectedStrip;
-    if (selectedIdx < 0 || selectedIdx >= level.latches.length) {
-      return;
+    const session = game.session;
+    const selectedIdx = session.selectedStrip;
+    if (selectedIdx < 0 || selectedIdx >= level.strips.length) return;
+
+    // Find the latch associated with the selected strip
+    const strip = level.strips[selectedIdx];
+    let latch = null;
+    for (const l of level.latches) {
+      if (l.strip === strip) { latch = l; break; }
     }
+    if (!latch || latch.activated) return;
 
-    const latch = level.latches[selectedIdx];
-    if (latch.activated) return;
-
-    const strip = latch.strip;
-
-    // Phase 4: Exact match check — no approximations allowed
     if (strip.isExactMatch()) {
       latch.activated = true;
       strip.latched = true;
       strip.setMatchFeedback('success');
-      game.session.matchCount++;
-      game.session.matchFeedback = { type: 'success', timer: 1.2 };
+      session.matchCount++;
 
-      // Check if all latches are activated
+      // Refund a move on exact match
+      if (session.movesRemaining < session.movesMax) {
+        session.movesRemaining = Math.min(session.movesMax, session.movesRemaining + CONFIG.moves.refundOnExact);
+        session.moveRefundFlash = 1;
+      }
+      session.matchFeedback = { type: 'success', timer: 1.2 };
+
+      // Check if all latches are activated → level complete
       const allDone = level.latches.every(l => l.activated);
       if (allDone) {
-        game.session.matchFeedback = { type: 'success', timer: 2.0 };
+        session.matchFeedback = { type: 'success', timer: 2.0 };
+        session.levelComplete = true;
+        // Delay level complete screen slightly so the player sees the banner
+        setTimeout(() => {
+          if (game.state === GameState.PLAYING) {
+            setState(GameState.LEVEL_COMPLETE);
+          }
+        }, 1400);
       }
     } else {
       strip.setMatchFeedback('fail');
-      game.session.matchFeedback = { type: 'fail', timer: 0.8 };
+      session.matchFeedback = { type: 'fail', timer: 0.8 };
     }
   }
 
-  const LevelRegistry = [ChamberLevel01];
+  const LevelRegistry = [FrozenInitiation];
 
   const LevelManager = {
     current: null,
@@ -1844,6 +2029,7 @@
   const Hud = {
     lastChamber: '',
     lastTemp: '',
+    lastMoves: '',
 
     update() {
       const label = LevelManager.label;
@@ -1851,12 +2037,16 @@
         dom.hudChamber.textContent = label;
         this.lastChamber = label;
       }
-      const { min, max } = CONFIG.tempRangeC;
-      const c = Math.round(lerp(min, max, (game.session.temperature + 1) / 2));
-      const text = `${c} \u00B0C`;
+      const temp = HeatCalc.heatToTemp(game.session.temperature);
+      const text = `${temp}°`;
       if (text !== this.lastTemp) {
         dom.hudTemp.textContent = text;
         this.lastTemp = text;
+      }
+      const movesText = `${game.session.movesRemaining} / ${game.session.movesMax}`;
+      if (dom.hudMoves && movesText !== this.lastMoves) {
+        dom.hudMoves.textContent = movesText;
+        this.lastMoves = movesText;
       }
     },
   };
@@ -1872,6 +2062,7 @@
       `Selected ${game.session.selectedStrip}`,
       `Strips ${game.session.strips.length}`,
       `Matches ${game.session.matchCount}`,
+      `Moves ${game.session.movesRemaining}/${game.session.movesMax}`,
     ];
     ctx.font = `500 13px ${CONFIG.font}`;
     ctx.textAlign = 'left';
@@ -1892,28 +2083,45 @@
     canvas: $('#game-canvas'),
     title: $('#title-screen'),
     pause: $('#pause-screen'),
+    gameover: $('#gameover-screen'),
+    gameoverReason: $('#gameover-reason'),
+    levelComplete: $('#levelcomplete-screen'),
+    levelCompleteTitle: $('#levelcomplete-title'),
+    levelCompleteStats: $('#levelcomplete-stats'),
     hud: $('#hud'),
     hudChamber: $('#hud-chamber'),
     hudTemp: $('#hud-temp'),
+    hudMoves: $('#hud-moves'),
     btnStart: $('#btn-start'),
     btnPause: $('#btn-pause'),
     btnRestart: $('#btn-restart'),
     btnResume: $('#btn-resume'),
     btnPauseRestart: $('#btn-pause-restart'),
     btnMenu: $('#btn-menu'),
+    btnGameoverRestart: $('#btn-gameover-restart'),
+    btnGameoverMenu: $('#btn-gameover-menu'),
+    btnCompleteNext: $('#btn-complete-next'),
+    btnCompleteReplay: $('#btn-complete-replay'),
+    btnCompleteMenu: $('#btn-complete-menu'),
   };
 
   function setState(next) {
     game.state = next;
     const playing = next === GameState.PLAYING;
     const paused = next === GameState.PAUSED;
+    const gameover = next === GameState.GAME_OVER;
+    const complete = next === GameState.LEVEL_COMPLETE;
 
     dom.title.hidden = next !== GameState.TITLE;
-    dom.hud.hidden = !(playing || paused);
+    dom.hud.hidden = !(playing || paused || gameover || complete);
     dom.pause.hidden = !paused;
+    if (dom.gameover) dom.gameover.hidden = !gameover;
+    if (dom.levelComplete) dom.levelComplete.hidden = !complete;
 
     if (next === GameState.TITLE) dom.btnStart.focus();
     else if (paused) dom.btnResume.focus();
+    else if (gameover && dom.btnGameoverRestart) dom.btnGameoverRestart.focus();
+    else if (complete && dom.btnCompleteNext) dom.btnCompleteNext.focus();
     else if (playing && document.activeElement && document.activeElement !== document.body) {
       document.activeElement.blur();
     }
@@ -1927,6 +2135,12 @@
   }
 
   function restartGame() {
+    startGame();
+  }
+
+  function nextLevel() {
+    // Phase 6: only one level exists; replay it.
+    // Future phases will advance to the next level index.
     startGame();
   }
 
@@ -1957,6 +2171,11 @@
     dom.btnResume.addEventListener('click', resumeGame);
     dom.btnPauseRestart.addEventListener('click', restartGame);
     dom.btnMenu.addEventListener('click', goToTitle);
+    if (dom.btnGameoverRestart) dom.btnGameoverRestart.addEventListener('click', restartGame);
+    if (dom.btnGameoverMenu) dom.btnGameoverMenu.addEventListener('click', goToTitle);
+    if (dom.btnCompleteNext) dom.btnCompleteNext.addEventListener('click', nextLevel);
+    if (dom.btnCompleteReplay) dom.btnCompleteReplay.addEventListener('click', restartGame);
+    if (dom.btnCompleteMenu) dom.btnCompleteMenu.addEventListener('click', goToTitle);
   }
 
   /* ------------------------------------------------------------------------
@@ -1976,6 +2195,13 @@
         break;
       case GameState.PLAYING:
         game.session.time += dt;
+        LevelManager.update(dt);
+        Hud.update();
+        break;
+      case GameState.GAME_OVER:
+        break;
+      case GameState.LEVEL_COMPLETE:
+        // Update the level's visual animations while the overlay is shown
         LevelManager.update(dt);
         Hud.update();
         break;
