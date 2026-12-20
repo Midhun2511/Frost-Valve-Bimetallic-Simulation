@@ -305,3 +305,22 @@ body {
     transition: none;
   }
 }
+/* ---------- Phase 5: Game over panel ---------- */
+
+.panel-danger {
+  border-color: rgba(255, 106, 87, 0.6);
+  background: rgba(26, 12, 14, 0.94);
+}
+
+.panel-danger .panel-title {
+  color: var(--alarm);
+}
+
+.panel-text {
+  margin: 0 0 1.6rem;
+  max-width: 22rem;
+  font-family: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  font-size: 0.95rem;
+  line-height: 1.5;
+  color: rgba(230, 245, 251, 0.78);
+}

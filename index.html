@@ -8,7 +8,6 @@
 </head>
 <body>
 
-  <!-- The whole game world is drawn on this one canvas. -->
   <canvas id="game-canvas" aria-label="Frost Valve game view" role="img"></canvas>
 
   <!-- Title screen -->
@@ -43,6 +42,10 @@
         <span class="hud-label">Core temperature</span>
         <span id="hud-temp" class="hud-value">-</span>
       </div>
+      <div class="hud-cell">
+        <span class="hud-label">Moves</span>
+        <span id="hud-moves" class="hud-value">-</span>
+      </div>
     </div>
     <div class="hud-actions">
       <button id="btn-pause" class="btn btn-small" type="button">Pause</button>
@@ -58,6 +61,18 @@
         <button id="btn-resume" class="btn btn-primary" type="button">Resume</button>
         <button id="btn-pause-restart" class="btn" type="button">Restart</button>
         <button id="btn-menu" class="btn" type="button">Main menu</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Game over overlay -->
+  <section id="gameover-screen" class="screen screen-center" hidden>
+    <div class="panel panel-danger">
+      <h2 class="panel-title">Out of Moves</h2>
+      <p id="gameover-reason" class="panel-text">You ran out of moves before activating all circuit latches.</p>
+      <div class="button-column">
+        <button id="btn-gameover-restart" class="btn btn-primary" type="button">Try Again</button>
+        <button id="btn-gameover-menu" class="btn" type="button">Main menu</button>
       </div>
     </div>
   </section>
