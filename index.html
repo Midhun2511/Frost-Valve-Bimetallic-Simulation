@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Frost Valve: Bimetallic Simulation</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+  <!-- The whole game world is drawn on this one canvas. -->
+  <canvas id="game-canvas" aria-label="Frost Valve game view" role="img"></canvas>
+
+  <!-- Title screen -->
+  <main id="title-screen" class="screen">
+    <div class="title-block">
+      <h1 class="game-title">Frost Valve</h1>
+      <div class="bimetal-bar" aria-hidden="true"><span class="steel"></span><span class="copper"></span></div>
+      <p class="game-subtitle">Bimetallic Simulation</p>
+      <p class="game-tagline">Steel and copper react to cold at different rates. Use that to keep the vault's coolant valve working.</p>
+
+      <div class="button-row">
+        <button id="btn-start" class="btn btn-primary" type="button">Start Game</button>
+      </div>
+
+      <dl class="controls-hint">
+        <div><dt>Enter</dt><dd>Start</dd></div>
+        <div><dt>Esc / P</dt><dd>Pause</dd></div>
+        <div><dt>R</dt><dd>Restart</dd></div>
+        <div><dt>F3</dt><dd>Debug info</dd></div>
+      </dl>
+    </div>
+  </main>
+
+  <!-- In-game HUD -->
+  <header id="hud" hidden>
+    <div class="hud-readouts">
+      <div class="hud-cell">
+        <span class="hud-label">Chamber</span>
+        <span id="hud-chamber" class="hud-value">-</span>
+      </div>
+      <div class="hud-cell">
+        <span class="hud-label">Core temperature</span>
+        <span id="hud-temp" class="hud-value">-</span>
+      </div>
+    </div>
+    <div class="hud-actions">
+      <button id="btn-pause" class="btn btn-small" type="button">Pause</button>
+      <button id="btn-restart" class="btn btn-small" type="button">Restart</button>
+    </div>
+  </header>
+
+  <!-- Pause overlay -->
+  <section id="pause-screen" class="screen screen-center" hidden>
+    <div class="panel">
+      <h2 class="panel-title">Paused</h2>
+      <div class="button-column">
+        <button id="btn-resume" class="btn btn-primary" type="button">Resume</button>
+        <button id="btn-pause-restart" class="btn" type="button">Restart</button>
+        <button id="btn-menu" class="btn" type="button">Main menu</button>
+      </div>
+    </div>
+  </section>
+
+  <noscript><p class="noscript">Frost Valve needs JavaScript to run.</p></noscript>
+
+  <script src="game.js"></script>
+</body>
+</html>
