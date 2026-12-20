@@ -1,6 +1,6 @@
 /* ==========================================================================
    Frost Valve: Bimetallic Simulation
-   Phase 1: project setup, canvas, vault environment, game states, game loop.
+   Phase 2: Cryogenic Vault Environment
 
    File map
      1. CONFIG & constants
@@ -8,8 +8,8 @@
      3. Input (keyboard + mouse)
      4. Renderer (responsive canvas, world <-> screen)
      5. Drawing helpers (BimetalStrip)
-     6. Environment (cryogenic vault backdrop)
-     7. Levels (base class, registry, manager) - add new levels here
+     6. Environment (cryogenic vault backdrop)  <-- EXPANDED
+     7. Levels (base class, registry, manager)
      8. Scenes & HUD
      9. Game flow (start / restart / pause / menu)
     10. Main loop & boot
@@ -23,14 +23,13 @@
      ------------------------------------------------------------------------ */
 
   const CONFIG = Object.freeze({
-    // Logical world size. The canvas scales this to fit the window (letterboxed).
     world: { width: 1280, height: 720 },
-    step: 1 / 60,          // fixed update step (seconds)
-    maxFrame: 0.25,        // clamp long frames (tab switches, breakpoints)
+    step: 1 / 60,
+    maxFrame: 0.25,
     maxParticles: 110,
     floorY: 520,
     door: { x: 820, y: 310, r: 210 },
-    tempRangeC: { min: -196, max: -40 }, // display range for normalized temperature
+    tempRangeC: { min: -196, max: -40 },
     colors: {
       abyss: '#050d16',
       hull: '#0c1a28',
@@ -40,6 +39,19 @@
       copper: '#d4824a',
       steel: '#8da2b3',
       alarm: '#ff6a57',
+      // Phase 2 additions
+      pipe: '#1d3d5a',
+      pipeLight: '#2c5a7f',
+      pipeDark: '#0b1a29',
+      panel: '#0e2236',
+      panelEdge: '#1a3a55',
+      circuit: '#3fa8c9',
+      circuitGlow: '#9be7ff',
+      machine: '#1a2f45',
+      machineLight: '#254a68',
+      floorTile: '#0f2438',
+      floorDark: '#071525',
+      warningStripe: '#d4a84a',
     },
     font: '"Bahnschrift","DIN Alternate","Arial Narrow","Helvetica Neue",Arial,sans-serif',
   });
@@ -57,28 +69,25 @@
     TITLE: 'title',
     PLAYING: 'playing',
     PAUSED: 'paused',
-    // GAME_OVER: reserved for a later phase.
   });
 
-  /** Per-run state. A fresh one is created on every Start / Restart. */
   function createSession() {
     return {
-      time: 0,            // seconds of active play
-      levelIndex: 0,      // index into LevelRegistry
+      time: 0,
+      levelIndex: 0,
       score: 0,
-      temperature: 0,     // normalized: -1 (coldest) .. +1 (warmest)
-      pressure: 0,        // coolant line pressure, 0..1 (placeholder)
-      valveOpen: 0,       // valve opening, 0..1 (placeholder)
+      temperature: 0,
+      pressure: 0,
+      valveOpen: 0,
     };
   }
 
-  /** Global game object shared by every system. */
   const game = {
     state: GameState.BOOT,
     session: createSession(),
     debug: false,
     fps: 0,
-    clock: 0,             // always-running clock, drives ambient animation
+    clock: 0,
   };
 
   /* ------------------------------------------------------------------------
@@ -86,20 +95,19 @@
      ------------------------------------------------------------------------ */
 
   const Input = {
-    keys: new Set(),      // currently held (KeyboardEvent.code)
-    pressed: new Set(),   // pressed since the last update step
+    keys: new Set(),
+    pressed: new Set(),
     mouse: {
-      x: 0, y: 0,         // client (CSS pixel) position
+      x: 0, y: 0,
       worldX: 0, worldY: 0,
       down: false,
-      clicked: false,     // true for one update step after a click
+      clicked: false,
       inside: false,
     },
 
     isDown(code) { return this.keys.has(code); },
     wasPressed(code) { return this.pressed.has(code); },
 
-    /** Call after each update step so one-shot flags last exactly one step. */
     endStep() {
       this.pressed.clear();
       this.mouse.clicked = false;
@@ -141,7 +149,6 @@
 
       switch (e.code) {
         case 'Enter':
-          // Buttons handle Enter themselves; only start from the bare title screen.
           if (game.state === GameState.TITLE && !onButton) startGame();
           break;
         case 'Escape':
@@ -182,7 +189,6 @@
 
     dom.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
-    // Never leave keys "stuck" when focus leaves the window.
     window.addEventListener('blur', () => {
       Input.clearHeld();
       if (game.state === GameState.PLAYING) pauseGame();
@@ -208,7 +214,6 @@
     scale: 1,
     offsetX: 0,
     offsetY: 0,
-    /** Visible area in world coordinates (extends past the 1280x720 box when letterboxed). */
     view: { left: 0, top: 0, right: CONFIG.world.width, bottom: CONFIG.world.height },
 
     init(canvas) {
@@ -246,7 +251,6 @@
       };
     },
 
-    /** Clear the frame and switch to world coordinates. */
     beginWorld() {
       const ctx = this.ctx;
       ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -257,7 +261,6 @@
       ctx.setTransform(s, 0, 0, s, this.offsetX * this.dpr, this.offsetY * this.dpr);
     },
 
-    /** Switch to screen (CSS pixel) coordinates, e.g. for debug text. */
     beginScreen() {
       this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     },
@@ -270,11 +273,6 @@
   const lerp = (a, b, t) => a + (b - a) * t;
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
-  /**
-   * A two-layer strip (steel over copper) fixed at its left end.
-   * `bend` is the total turn in radians along its length. Positive bend
-   * curves toward the steel side, which is how a warming strip behaves.
-   */
   class BimetalStrip {
     constructor({ x, y, length = 300, thickness = 18, segments = 28 }) {
       this.x = x;
@@ -285,7 +283,6 @@
       this.bend = 0;
     }
 
-    /** Placeholder mapping from normalized temperature to bend angle. */
     setTemperature(t) {
       this.bend = clamp(t, -1, 1) * 1.1;
     }
@@ -327,11 +324,9 @@
 
       ctx.save();
 
-      // Temperature glow: ice when cold, copper when warm.
       ctx.shadowColor = heat < 0 ? c.ice : c.copper;
       ctx.shadowBlur = 8 + Math.abs(heat) * 22;
 
-      // Steel layer on top, copper below.
       this._layer(ctx, pts, -h, 0);
       ctx.fillStyle = c.steel;
       ctx.fill();
@@ -342,14 +337,12 @@
 
       ctx.shadowBlur = 0;
 
-      // Seam between the metals.
       ctx.beginPath();
       pts.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
       ctx.strokeStyle = 'rgba(5, 13, 22, 0.55)';
       ctx.lineWidth = 1.5;
       ctx.stroke();
 
-      // Fixed mount at the root.
       ctx.fillStyle = c.hullLight;
       ctx.strokeStyle = c.ice;
       ctx.lineWidth = 2;
@@ -367,19 +360,22 @@
     }
   }
 
-  /** Creates the strip that sits across the vault door's dial. */
   function createDoorStrip() {
     const { x, y } = CONFIG.door;
     return new BimetalStrip({ x: x - 150, y, length: 300, thickness: 18 });
   }
 
   /* ------------------------------------------------------------------------
-     6. ENVIRONMENT: cryogenic vault backdrop
+     6. ENVIRONMENT: cryogenic vault backdrop (Phase 2 - expanded)
      ------------------------------------------------------------------------ */
 
   const Environment = {
     t: 0,
     particles: [],
+    pipePulse: 0,
+    machinePhase: 0,
+    circuitPulse: 0,
+    frostGlow: 0,
 
     seed() {
       const v = Renderer.view;
@@ -388,11 +384,13 @@
         this.particles.push({
           x: lerp(v.left, v.right, Math.random()),
           y: lerp(v.top, v.bottom, Math.random()),
-          r: 0.8 + Math.random() * 1.8,
-          vy: 6 + Math.random() * 14,
-          sway: 4 + Math.random() * 10,
+          r: 0.8 + Math.random() * 2.2,
+          vy: 6 + Math.random() * 18,
+          vx: (Math.random() - 0.5) * 8,
+          sway: 4 + Math.random() * 12,
           phase: Math.random() * Math.PI * 2,
-          alpha: 0.25 + Math.random() * 0.5,
+          alpha: 0.2 + Math.random() * 0.6,
+          layer: Math.random() < 0.3 ? 'fg' : 'bg',
         });
       }
     },
@@ -401,12 +399,21 @@
       this.t += dt;
       const v = Renderer.view;
       const speed = reducedMotion ? 0.25 : 1;
+
+      this.pipePulse += dt * 1.8 * speed;
+      this.machinePhase += dt * 0.7 * speed;
+      this.circuitPulse += dt * 2.4 * speed;
+      this.frostGlow = 0.5 + 0.5 * Math.sin(this.t * 1.5 * speed);
+
       for (const p of this.particles) {
         p.y += p.vy * dt * speed;
-        p.x += Math.sin(this.t * 0.6 + p.phase) * p.sway * dt * speed;
-        if (p.y > v.bottom + 4) { p.y = v.top - 4; p.x = lerp(v.left, v.right, Math.random()); }
-        if (p.x < v.left - 4) p.x = v.right + 4;
-        if (p.x > v.right + 4) p.x = v.left - 4;
+        p.x += (p.vx + Math.sin(this.t * 0.6 + p.phase) * p.sway) * dt * speed;
+        if (p.y > v.bottom + 8) {
+          p.y = v.top - 8;
+          p.x = lerp(v.left, v.right, Math.random());
+        }
+        if (p.x < v.left - 8) p.x = v.right + 8;
+        if (p.x > v.right + 8) p.x = v.left - 8;
       }
     },
 
@@ -416,77 +423,58 @@
       const floorY = CONFIG.floorY;
       const vw = v.right - v.left;
       const vh = v.bottom - v.top;
+      const heat = clamp((temperature + 1) / 2, 0, 1);
 
-      // Wall
+      // 1. Wall base
       const wall = ctx.createLinearGradient(0, v.top, 0, floorY);
-      wall.addColorStop(0, '#07131f');
-      wall.addColorStop(1, '#0d2033');
+      wall.addColorStop(0, '#06111e');
+      wall.addColorStop(0.35, '#0a1a2c');
+      wall.addColorStop(0.7, '#0d2033');
+      wall.addColorStop(1, '#122a40');
       ctx.fillStyle = wall;
       ctx.fillRect(v.left, v.top, vw, floorY - v.top);
 
-      // Wall panel seams
-      ctx.strokeStyle = 'rgba(155, 231, 255, 0.07)';
-      ctx.lineWidth = 2;
-      const seam = 160;
-      for (let x = Math.floor(v.left / seam) * seam; x <= v.right; x += seam) {
-        ctx.beginPath();
-        ctx.moveTo(x, v.top);
-        ctx.lineTo(x, floorY);
-        ctx.stroke();
-      }
+      // 2. Icy metallic wall panels
+      this._drawWallPanels(ctx, v, floorY);
 
-      // Ceiling pipes
-      this._drawPipe(ctx, v, 70, 18);
-      this._drawPipe(ctx, v, 104, 10);
+      // 3. Ceiling pipes
+      this._drawPipe(ctx, v, 55, 14, 0);
+      this._drawPipe(ctx, v, 82, 20, 1);
+      this._drawPipe(ctx, v, 112, 10, 2);
 
-      // Vault door
+      // 4. Cooling machines
+      this._drawCoolingMachines(ctx, v, floorY);
+
+      // 5. Circuit pathways
+      this._drawCircuitPathways(ctx, v, floorY, heat);
+
+      // 6. Thermal control panels
+      this._drawThermalControlPanels(ctx, v, floorY, temperature);
+
+      // 7. Vault door
       this._drawVaultDoor(ctx, CONFIG.door.x, CONFIG.door.y, CONFIG.door.r, temperature);
 
-      // Floor
-      const floor = ctx.createLinearGradient(0, floorY, 0, v.bottom);
-      floor.addColorStop(0, '#0f2438');
-      floor.addColorStop(1, '#050d16');
-      ctx.fillStyle = floor;
-      ctx.fillRect(v.left, floorY, vw, v.bottom - floorY);
+      // 8. Industrial flooring
+      this._drawIndustrialFloor(ctx, v, floorY);
 
-      // Floor edge light
-      ctx.fillStyle = 'rgba(155, 231, 255, 0.35)';
-      ctx.fillRect(v.left, floorY, vw, 2);
+      // 9. Floor edge light
+      const edgeGlow = ctx.createLinearGradient(0, floorY - 4, 0, floorY + 4);
+      edgeGlow.addColorStop(0, 'rgba(155, 231, 255, 0)');
+      edgeGlow.addColorStop(0.5, `rgba(155, 231, 255, ${0.35 + this.frostGlow * 0.15})`);
+      edgeGlow.addColorStop(1, 'rgba(155, 231, 255, 0)');
+      ctx.fillStyle = edgeGlow;
+      ctx.fillRect(v.left, floorY - 4, vw, 8);
 
-      // Floor grid, converging toward the door
-      const vpx = CONFIG.world.width / 2;
-      const vpy = 330;
-      ctx.strokeStyle = 'rgba(155, 231, 255, 0.12)';
-      ctx.lineWidth = 1;
-      const spread = (v.bottom - vpy) / (floorY - vpy);
-      for (let i = -40; i <= 40; i++) {
-        const xTop = vpx + i * 70;
-        const xBottom = vpx + (xTop - vpx) * spread;
-        ctx.beginPath();
-        ctx.moveTo(xTop, floorY);
-        ctx.lineTo(xBottom, v.bottom);
-        ctx.stroke();
-      }
-      for (let k = 1; k <= 8; k++) {
-        const y = floorY + (v.bottom - floorY) * Math.pow(k / 8, 2);
-        ctx.beginPath();
-        ctx.moveTo(v.left, y);
-        ctx.lineTo(v.right, y);
-        ctx.stroke();
-      }
+      // 10. Background frost particles
+      this._drawParticles(ctx, 'bg');
 
-      // Drifting frost motes
-      ctx.fillStyle = c.frost;
-      for (const p of this.particles) {
-        const twinkle = reducedMotion ? 1 : 0.7 + 0.3 * Math.sin(this.t * 2 + p.phase);
-        ctx.globalAlpha = p.alpha * twinkle;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.globalAlpha = 1;
+      // 11. Glowing blue frost effects
+      this._drawFrostEffects(ctx, v, floorY, vw, vh, heat);
 
-      // Vignette
+      // 12. Foreground frost particles
+      this._drawParticles(ctx, 'fg');
+
+      // 13. Vignette
       const cx = (v.left + v.right) / 2;
       const cy = (v.top + v.bottom) / 2;
       const vig = ctx.createRadialGradient(cx, cy, Math.min(vw, vh) * 0.35, cx, cy, Math.max(vw, vh) * 0.75);
@@ -496,22 +484,462 @@
       ctx.fillRect(v.left, v.top, vw, vh);
     },
 
-    _drawPipe(ctx, v, y, h) {
+    _drawWallPanels(ctx, v, floorY) {
+      const panelW = 180;
+      const panelH = 160;
+      const startX = Math.floor(v.left / panelW) * panelW - panelW;
+      const startY = v.top;
+
+      for (let x = startX; x < v.right + panelW; x += panelW) {
+        for (let y = startY; y < floorY; y += panelH) {
+          const grad = ctx.createLinearGradient(x, y, x + panelW, y + panelH);
+          grad.addColorStop(0, '#0b1a2c');
+          grad.addColorStop(0.5, '#0e2236');
+          grad.addColorStop(1, '#0a1728');
+          ctx.fillStyle = grad;
+          ctx.fillRect(x + 2, y + 2, panelW - 4, panelH - 4);
+
+          ctx.strokeStyle = 'rgba(155, 231, 255, 0.12)';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(x + 2, y + panelH - 2);
+          ctx.lineTo(x + 2, y + 2);
+          ctx.lineTo(x + panelW - 2, y + 2);
+          ctx.stroke();
+
+          ctx.strokeStyle = 'rgba(0, 0, 0, 0.3)';
+          ctx.beginPath();
+          ctx.moveTo(x + panelW - 2, y + 2);
+          ctx.lineTo(x + panelW - 2, y + panelH - 2);
+          ctx.lineTo(x + 2, y + panelH - 2);
+          ctx.stroke();
+
+          ctx.fillStyle = 'rgba(155, 231, 255, 0.25)';
+          for (const [rx, ry] of [[x + 14, y + 14], [x + panelW - 14, y + 14], [x + 14, y + panelH - 14], [x + panelW - 14, y + panelH - 14]]) {
+            ctx.beginPath();
+            ctx.arc(rx, ry, 2, 0, Math.PI * 2);
+            ctx.fill();
+          }
+
+          const frostGrad = ctx.createLinearGradient(x, y + panelH - 30, x, y + panelH);
+          frostGrad.addColorStop(0, 'rgba(155, 231, 255, 0)');
+          frostGrad.addColorStop(1, 'rgba(155, 231, 255, 0.08)');
+          ctx.fillStyle = frostGrad;
+          ctx.fillRect(x + 2, y + panelH - 30, panelW - 4, 28);
+        }
+      }
+    },
+
+    _drawPipe(ctx, v, y, h, layerIndex) {
       const c = CONFIG.colors;
+      const pulseOffset = layerIndex * 1.1;
+      const pulse = 0.5 + 0.5 * Math.sin(this.pipePulse + pulseOffset);
+
       const g = ctx.createLinearGradient(0, y - h / 2, 0, y + h / 2);
-      g.addColorStop(0, '#1d3d5a');
-      g.addColorStop(0.45, '#2c5a7f');
-      g.addColorStop(1, '#0b1a29');
+      g.addColorStop(0, c.pipeDark);
+      g.addColorStop(0.25, c.pipe);
+      g.addColorStop(0.5, c.pipeLight);
+      g.addColorStop(0.75, c.pipe);
+      g.addColorStop(1, c.pipeDark);
       ctx.fillStyle = g;
       ctx.fillRect(v.left, y - h / 2, v.right - v.left, h);
 
-      // Frost rim and couplings
-      ctx.fillStyle = 'rgba(230, 245, 251, 0.35)';
+      ctx.fillStyle = `rgba(230, 245, 251, ${0.25 + pulse * 0.15})`;
       ctx.fillRect(v.left, y - h / 2, v.right - v.left, 1.5);
+
       ctx.fillStyle = c.hullLight;
-      for (let x = Math.floor(v.left / 240) * 240 + 40; x <= v.right; x += 240) {
-        ctx.fillRect(x, y - h / 2 - 3, 14, h + 6);
+      const spacing = 260;
+      for (let x = Math.floor(v.left / spacing) * spacing + 50; x <= v.right; x += spacing) {
+        ctx.fillRect(x, y - h / 2 - 4, 18, h + 8);
+        ctx.fillStyle = 'rgba(155, 231, 255, 0.4)';
+        ctx.beginPath();
+        ctx.arc(x + 9, y - h / 2 - 4, 2, 0, Math.PI * 2);
+        ctx.arc(x + 9, y + h / 2 + 4, 2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = c.hullLight;
       }
+
+      const pulseX = ((this.pipePulse * 120 + layerIndex * 400) % (v.right - v.left + 200)) + v.left - 100;
+      const pulseW = 60 + layerIndex * 20;
+      const pulseGrad = ctx.createLinearGradient(pulseX - pulseW, 0, pulseX + pulseW, 0);
+      pulseGrad.addColorStop(0, 'rgba(155, 231, 255, 0)');
+      pulseGrad.addColorStop(0.5, `rgba(155, 231, 255, ${0.25 + pulse * 0.2})`);
+      pulseGrad.addColorStop(1, 'rgba(155, 231, 255, 0)');
+      ctx.fillStyle = pulseGrad;
+      ctx.fillRect(pulseX - pulseW, y - h / 2 + 1, pulseW * 2, h - 2);
+    },
+
+    _drawCoolingMachines(ctx, v, floorY) {
+      const c = CONFIG.colors;
+      const machines = [
+        { x: 90, y: floorY - 180, w: 130, h: 180, type: 'compressor' },
+        { x: 260, y: floorY - 140, w: 100, h: 140, type: 'pump' },
+        { x: 1050, y: floorY - 200, w: 140, h: 200, type: 'condenser' },
+        { x: 1160, y: floorY - 130, w: 80, h: 130, type: 'pump' },
+      ];
+
+      for (const m of machines) {
+        const bob = Math.sin(this.machinePhase + m.x * 0.01) * 1.5;
+        const mx = m.x;
+        const my = m.y + bob;
+
+        const bodyGrad = ctx.createLinearGradient(mx, my, mx + m.w, my + m.h);
+        bodyGrad.addColorStop(0, c.machineLight);
+        bodyGrad.addColorStop(0.5, c.machine);
+        bodyGrad.addColorStop(1, '#0e1e30');
+        ctx.fillStyle = bodyGrad;
+        ctx.fillRect(mx, my, m.w, m.h);
+
+        ctx.strokeStyle = 'rgba(155, 231, 255, 0.25)';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(mx, my, m.w, m.h);
+
+        ctx.fillStyle = 'rgba(5, 13, 22, 0.6)';
+        for (let i = 0; i < 5; i++) {
+          ctx.fillRect(mx + 10 + i * (m.w - 20) / 5, my + 8, (m.w - 20) / 5 - 3, 6);
+        }
+
+        for (let i = 0; i < 3; i++) {
+          const lightPhase = 0.5 + 0.5 * Math.sin(this.t * 2 + i * 1.5 + m.x * 0.02);
+          const lightColor = i === 0 ? `rgba(155, 231, 255, ${0.4 + lightPhase * 0.6})`
+            : i === 1 ? `rgba(212, 130, 74, ${0.4 + lightPhase * 0.6})`
+            : `rgba(255, 106, 87, ${0.3 + lightPhase * 0.4})`;
+          ctx.fillStyle = lightColor;
+          ctx.beginPath();
+          ctx.arc(mx + 14 + i * 16, my + m.h - 16, 4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        if (m.type === 'compressor') {
+          const fanX = mx + m.w / 2;
+          const fanY = my + m.h * 0.45;
+          const fanR = Math.min(m.w, m.h) * 0.28;
+          ctx.save();
+          ctx.translate(fanX, fanY);
+          ctx.rotate(this.machinePhase * 2);
+          ctx.strokeStyle = 'rgba(155, 231, 255, 0.35)';
+          ctx.lineWidth = 3;
+          for (let i = 0; i < 4; i++) {
+            ctx.rotate(Math.PI / 2);
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.lineTo(fanR, 0);
+            ctx.stroke();
+          }
+          ctx.restore();
+          ctx.fillStyle = c.pipeLight;
+          ctx.beginPath();
+          ctx.arc(fanX, fanY, 6, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (m.type === 'pump') {
+          const pistonY = my + 30 + Math.sin(this.machinePhase * 3 + m.x) * 8;
+          ctx.fillStyle = 'rgba(155, 231, 255, 0.2)';
+          ctx.fillRect(mx + m.w * 0.3, pistonY, m.w * 0.4, 12);
+          ctx.strokeStyle = c.steel;
+          ctx.lineWidth = 2;
+          ctx.strokeRect(mx + m.w * 0.3, pistonY, m.w * 0.4, 12);
+        } else if (m.type === 'condenser') {
+          ctx.strokeStyle = 'rgba(155, 231, 255, 0.2)';
+          ctx.lineWidth = 2;
+          for (let i = 0; i < 6; i++) {
+            const cy = my + 40 + i * 22;
+            ctx.beginPath();
+            ctx.moveTo(mx + 12, cy);
+            ctx.lineTo(mx + m.w - 12, cy);
+            ctx.stroke();
+          }
+        }
+
+        ctx.fillStyle = '#0a1520';
+        ctx.fillRect(mx - 6, my + m.h - 4, m.w + 12, 8);
+        ctx.strokeStyle = 'rgba(155, 231, 255, 0.15)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(mx - 6, my + m.h - 4, m.w + 12, 8);
+
+        const frostGrad = ctx.createLinearGradient(mx, my + m.h - 25, mx, my + m.h);
+        frostGrad.addColorStop(0, 'rgba(155, 231, 255, 0)');
+        frostGrad.addColorStop(1, 'rgba(155, 231, 255, 0.15)');
+        ctx.fillStyle = frostGrad;
+        ctx.fillRect(mx, my + m.h - 25, m.w, 25);
+      }
+    },
+
+    _drawCircuitPathways(ctx, v, floorY, heat) {
+      const pulse = 0.5 + 0.5 * Math.sin(this.circuitPulse);
+      const circuits = [
+        { points: [[0, 200], [200, 200], [200, 180], [400, 180], [400, 220], [600, 220]], width: 3 },
+        { points: [[0, 260], [150, 260], [150, 240], [350, 240]], width: 2 },
+        { points: [[500, 180], [700, 180], [700, 160], [900, 160], [900, 200], [1100, 200]], width: 3 },
+        { points: [[600, 260], [800, 260], [800, 240], [1000, 240], [1000, 280], [1200, 280]], width: 2 },
+        { points: [[200, 200], [200, 300], [240, 300], [240, 400], [240, floorY]], width: 2 },
+        { points: [[700, 180], [700, 280], [740, 280], [740, 380], [740, floorY]], width: 2 },
+        { points: [[1000, 240], [1000, 340], [1040, 340], [1040, 440], [1040, floorY]], width: 2 },
+        { points: [[400, 220], [400, 300], [450, 300], [450, 350], [500, 350], [500, 400], [500, floorY]], width: 2 },
+      ];
+
+      for (let ci = 0; ci < circuits.length; ci++) {
+        const circuit = circuits[ci];
+        const pts = circuit.points;
+
+        ctx.strokeStyle = 'rgba(10, 25, 40, 0.8)';
+        ctx.lineWidth = circuit.width + 3;
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        pts.forEach((p, i) => i === 0 ? ctx.moveTo(p[0], p[1]) : ctx.lineTo(p[0], p[1]));
+        ctx.stroke();
+
+        ctx.strokeStyle = `rgba(63, 168, 201, ${0.4 + pulse * 0.3})`;
+        ctx.lineWidth = circuit.width;
+        ctx.beginPath();
+        pts.forEach((p, i) => i === 0 ? ctx.moveTo(p[0], p[1]) : ctx.lineTo(p[0], p[1]));
+        ctx.stroke();
+
+        const pulseT = ((this.circuitPulse * 0.3 + ci * 0.25) % 1);
+        const totalLen = pts.reduce((acc, p, i) => {
+          if (i === 0) return 0;
+          const dx = p[0] - pts[i - 1][0];
+          const dy = p[1] - pts[i - 1][1];
+          return acc + Math.sqrt(dx * dx + dy * dy);
+        }, 0);
+        let targetDist = pulseT * totalLen;
+        for (let i = 1; i < pts.length; i++) {
+          const dx = pts[i][0] - pts[i - 1][0];
+          const dy = pts[i][1] - pts[i - 1][1];
+          const segLen = Math.sqrt(dx * dx + dy * dy);
+          if (targetDist <= segLen) {
+            const frac = targetDist / segLen;
+            const px = pts[i - 1][0] + dx * frac;
+            const py = pts[i - 1][1] + dy * frac;
+            ctx.fillStyle = `rgba(155, 231, 255, ${0.6 + pulse * 0.4})`;
+            ctx.beginPath();
+            ctx.arc(px, py, circuit.width + 1, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = `rgba(155, 231, 255, ${0.15 + pulse * 0.15})`;
+            ctx.beginPath();
+            ctx.arc(px, py, circuit.width + 6, 0, Math.PI * 2);
+            ctx.fill();
+            break;
+          }
+          targetDist -= segLen;
+        }
+
+        for (const [nx, ny] of [pts[0], pts[pts.length - 1]]) {
+          ctx.fillStyle = 'rgba(63, 168, 201, 0.6)';
+          ctx.beginPath();
+          ctx.arc(nx, ny, 5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = 'rgba(155, 231, 255, 0.3)';
+          ctx.beginPath();
+          ctx.arc(nx, ny, 8, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    },
+
+    _drawThermalControlPanels(ctx, v, floorY, temperature) {
+      const panels = [
+        { x: 340, y: 280, w: 110, h: 80 },
+        { x: 580, y: 340, w: 100, h: 75 },
+        { x: 880, y: 370, w: 120, h: 85 },
+      ];
+
+      for (const p of panels) {
+        const glow = 0.5 + 0.5 * Math.sin(this.t * 1.8 + p.x * 0.01);
+        const heat = clamp((temperature + 1) / 2, 0, 1);
+
+        ctx.fillStyle = 'rgba(8, 20, 34, 0.9)';
+        ctx.fillRect(p.x, p.y, p.w, p.h);
+
+        ctx.strokeStyle = `rgba(155, 231, 255, ${0.3 + glow * 0.3})`;
+        ctx.lineWidth = 2;
+        ctx.strokeRect(p.x, p.y, p.w, p.h);
+
+        ctx.strokeStyle = 'rgba(155, 231, 255, 0.15)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(p.x + 4, p.y + 4, p.w - 8, p.h - 8);
+
+        const barX = p.x + 10;
+        const barY = p.y + 12;
+        const barW = p.w - 20;
+        const barH = 8;
+        ctx.fillStyle = 'rgba(5, 13, 22, 0.8)';
+        ctx.fillRect(barX, barY, barW, barH);
+        const fillW = barW * heat;
+        const barGrad = ctx.createLinearGradient(barX, 0, barX + barW, 0);
+        barGrad.addColorStop(0, CONFIG.colors.ice);
+        barGrad.addColorStop(0.5, CONFIG.colors.steel);
+        barGrad.addColorStop(1, CONFIG.colors.copper);
+        ctx.fillStyle = barGrad;
+        ctx.fillRect(barX, barY, fillW, barH);
+        ctx.strokeStyle = 'rgba(155, 231, 255, 0.4)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(barX, barY, barW, barH);
+
+        for (let i = 0; i < 3; i++) {
+          const cx = p.x + 16 + i * 18;
+          const cy = p.y + p.h - 16;
+          const on = (i === 0) || (i === 1 && heat > 0.3) || (i === 2 && heat > 0.7);
+          ctx.fillStyle = on ? `rgba(155, 231, 255, ${0.5 + glow * 0.4})` : 'rgba(63, 168, 201, 0.2)';
+          ctx.beginPath();
+          ctx.arc(cx, cy, 4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        ctx.strokeStyle = `rgba(155, 231, 255, ${0.3 + glow * 0.2})`;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        const gx = p.x + p.w - 40;
+        const gy = p.y + 24;
+        for (let i = 0; i < 8; i++) {
+          const px = gx + i * 4;
+          const py = gy + 10 + Math.sin(this.t * 2 + i * 0.8 + p.x) * 5;
+          if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+
+        ctx.fillStyle = `rgba(155, 231, 255, ${0.2 + glow * 0.3})`;
+        ctx.fillRect(p.x + p.w - 16, p.y + p.h - 20, 8, 8);
+      }
+    },
+
+    _drawIndustrialFloor(ctx, v, floorY) {
+      const floor = ctx.createLinearGradient(0, floorY, 0, v.bottom);
+      floor.addColorStop(0, CONFIG.colors.floorTile);
+      floor.addColorStop(0.4, '#0b1e30');
+      floor.addColorStop(1, '#040c14');
+      ctx.fillStyle = floor;
+      ctx.fillRect(v.left, floorY, v.right - v.left, v.bottom - floorY);
+
+      const vpx = CONFIG.world.width / 2;
+      const vpy = 330;
+      const spread = (v.bottom - vpy) / (floorY - vpy);
+
+      ctx.strokeStyle = 'rgba(155, 231, 255, 0.1)';
+      ctx.lineWidth = 1;
+      for (let k = 1; k <= 8; k++) {
+        const y = floorY + (v.bottom - floorY) * Math.pow(k / 8, 2);
+        ctx.beginPath();
+        ctx.moveTo(v.left, y);
+        ctx.lineTo(v.right, y);
+        ctx.stroke();
+      }
+
+      ctx.strokeStyle = 'rgba(155, 231, 255, 0.08)';
+      for (let i = -40; i <= 40; i++) {
+        const xTop = vpx + i * 70;
+        const xBottom = vpx + (xTop - vpx) * spread;
+        ctx.beginPath();
+        ctx.moveTo(xTop, floorY);
+        ctx.lineTo(xBottom, v.bottom);
+        ctx.stroke();
+      }
+
+      const gratingY = floorY + 30;
+      const gratingH = 40;
+      ctx.fillStyle = 'rgba(5, 13, 22, 0.5)';
+      ctx.fillRect(v.left, gratingY, v.right - v.left, gratingH);
+
+      ctx.strokeStyle = 'rgba(155, 231, 255, 0.12)';
+      ctx.lineWidth = 2;
+      for (let x = Math.floor(v.left / 20) * 20; x < v.right; x += 20) {
+        ctx.beginPath();
+        ctx.moveTo(x, gratingY);
+        ctx.lineTo(x, gratingY + gratingH);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = 'rgba(155, 231, 255, 0.2)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(v.left, gratingY);
+      ctx.lineTo(v.right, gratingY);
+      ctx.moveTo(v.left, gratingY + gratingH);
+      ctx.lineTo(v.right, gratingY + gratingH);
+      ctx.stroke();
+
+      const stripeY = floorY + 8;
+      const stripeH = 6;
+      for (let x = Math.floor(v.left / 40) * 40; x < v.right; x += 40) {
+        ctx.fillStyle = (Math.floor(x / 40) % 2 === 0) ? 'rgba(212, 168, 74, 0.25)' : 'rgba(5, 13, 22, 0.3)';
+        ctx.fillRect(x, stripeY, 40, stripeH);
+      }
+
+      ctx.fillStyle = 'rgba(155, 231, 255, 0.03)';
+      ctx.fillRect(v.left, floorY + 60, v.right - v.left, 2);
+      ctx.fillRect(v.left, floorY + 100, v.right - v.left, 1);
+    },
+
+    _drawParticles(ctx, layer) {
+      const c = CONFIG.colors;
+      for (const p of this.particles) {
+        if (p.layer !== layer) continue;
+        const twinkle = reducedMotion ? 1 : 0.6 + 0.4 * Math.sin(this.t * 2.5 + p.phase);
+        const sizeBoost = layer === 'fg' ? 1.5 : 1;
+        ctx.globalAlpha = p.alpha * twinkle * (layer === 'fg' ? 0.8 : 0.6);
+        ctx.fillStyle = layer === 'fg' ? c.frost : c.ice;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r * sizeBoost, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (layer === 'fg') {
+          ctx.globalAlpha = p.alpha * twinkle * 0.15;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.r * 3, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      ctx.globalAlpha = 1;
+    },
+
+    _drawFrostEffects(ctx, v, floorY, vw, vh, heat) {
+      const glow = this.frostGlow;
+
+      const mistGrad = ctx.createLinearGradient(0, floorY - 40, 0, floorY + 20);
+      mistGrad.addColorStop(0, 'rgba(155, 231, 255, 0)');
+      mistGrad.addColorStop(0.5, `rgba(155, 231, 255, ${0.04 + glow * 0.03})`);
+      mistGrad.addColorStop(1, 'rgba(155, 231, 255, 0)');
+      ctx.fillStyle = mistGrad;
+      ctx.fillRect(v.left, floorY - 40, vw, 60);
+
+      const crystalPositions = [
+        [v.left + 20, floorY - 15],
+        [v.left + 90, floorY - 10],
+        [v.right - 30, floorY - 12],
+        [v.right - 110, floorY - 8],
+        [CONFIG.door.x - CONFIG.door.r - 15, CONFIG.door.y + 50],
+        [CONFIG.door.x + CONFIG.door.r + 15, CONFIG.door.y - 30],
+      ];
+      for (let i = 0; i < crystalPositions.length; i++) {
+        const [cx, cy] = crystalPositions[i];
+        const crystalGlow = 0.3 + 0.3 * Math.sin(this.t * 1.2 + i * 1.7);
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.strokeStyle = `rgba(155, 231, 255, ${crystalGlow})`;
+        ctx.lineWidth = 1.5;
+        for (let a = 0; a < 6; a++) {
+          const angle = (a / 6) * Math.PI * 2;
+          ctx.beginPath();
+          ctx.moveTo(0, 0);
+          ctx.lineTo(Math.cos(angle) * 10, Math.sin(angle) * 10);
+          ctx.stroke();
+        }
+        ctx.fillStyle = `rgba(155, 231, 255, ${crystalGlow * 0.4})`;
+        ctx.beginPath();
+        ctx.arc(0, 0, 4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      const doorGlow = ctx.createRadialGradient(
+        CONFIG.door.x, CONFIG.door.y, CONFIG.door.r * 0.8,
+        CONFIG.door.x, CONFIG.door.y, CONFIG.door.r * 1.4
+      );
+      doorGlow.addColorStop(0, `rgba(155, 231, 255, ${0.04 + glow * 0.03})`);
+      doorGlow.addColorStop(1, 'rgba(155, 231, 255, 0)');
+      ctx.fillStyle = doorGlow;
+      ctx.beginPath();
+      ctx.arc(CONFIG.door.x, CONFIG.door.y, CONFIG.door.r * 1.4, 0, Math.PI * 2);
+      ctx.fill();
     },
 
     _drawVaultDoor(ctx, cx, cy, r, temperature) {
@@ -519,9 +947,9 @@
 
       ctx.save();
 
-      // Outer frame
       const frame = ctx.createRadialGradient(cx, cy, r * 0.6, cx, cy, r);
       frame.addColorStop(0, '#12293f');
+      frame.addColorStop(0.7, '#0e2035');
       frame.addColorStop(1, '#0a1725');
       ctx.fillStyle = frame;
       ctx.beginPath();
@@ -531,18 +959,29 @@
       ctx.lineWidth = 3;
       ctx.stroke();
 
-      // Locking bolts, slowly turning
+      ctx.strokeStyle = 'rgba(155, 231, 255, 0.12)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r - 12, 0, Math.PI * 2);
+      ctx.stroke();
+
       const boltCount = 16;
       const spin = reducedMotion ? 0 : this.t * 0.03;
       ctx.fillStyle = c.steel;
       for (let i = 0; i < boltCount; i++) {
         const a = spin + (i / boltCount) * Math.PI * 2;
+        const bx = cx + Math.cos(a) * (r - 22);
+        const by = cy + Math.sin(a) * (r - 22);
         ctx.beginPath();
-        ctx.arc(cx + Math.cos(a) * (r - 22), cy + Math.sin(a) * (r - 22), 6, 0, Math.PI * 2);
+        ctx.arc(bx, by, 6, 0, Math.PI * 2);
         ctx.fill();
+        ctx.fillStyle = 'rgba(155, 231, 255, 0.3)';
+        ctx.beginPath();
+        ctx.arc(bx - 1.5, by - 1.5, 2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = c.steel;
       }
 
-      // Inner ring and dial
       ctx.strokeStyle = 'rgba(155, 231, 255, 0.2)';
       ctx.lineWidth = 10;
       ctx.beginPath();
@@ -551,13 +990,13 @@
 
       const dial = ctx.createRadialGradient(cx, cy, 10, cx, cy, r - 66);
       dial.addColorStop(0, '#0b1d2f');
-      dial.addColorStop(1, '#06111c');
+      dial.addColorStop(0.6, '#071422');
+      dial.addColorStop(1, '#040d16');
       ctx.fillStyle = dial;
       ctx.beginPath();
       ctx.arc(cx, cy, r - 66, 0, Math.PI * 2);
       ctx.fill();
 
-      // Coolant gauge arc: ice when cold, copper when warmer
       const heat = clamp((temperature + 1) / 2, 0, 1);
       ctx.strokeStyle = heat < 0.5 ? c.ice : c.copper;
       ctx.globalAlpha = 0.55;
@@ -568,14 +1007,25 @@
       ctx.stroke();
       ctx.globalAlpha = 1;
 
+      ctx.fillStyle = c.hullLight;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 28, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(155, 231, 255, 0.3)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      ctx.fillStyle = c.steel;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 12, 0, Math.PI * 2);
+      ctx.fill();
+
       ctx.restore();
     },
   };
 
   /* ------------------------------------------------------------------------
      7. LEVELS
-        To add a level: extend Level, give it static `meta`, and push the
-        class onto LevelRegistry. The manager handles loading and teardown.
      ------------------------------------------------------------------------ */
 
   class Level {
@@ -597,8 +1047,6 @@
     }
 
     update() {
-      // Placeholder: idle drift so the strip and gauge show life. Real
-      // thermal logic arrives in a later phase.
       const s = this.game.session;
       s.temperature = Math.sin(s.time * 0.5) * 0.7;
       this.strip.setTemperature(s.temperature);
@@ -607,7 +1055,6 @@
     render(ctx) {
       this.strip.render(ctx);
 
-      // Placeholder valve outline
       const b = this.valveBox;
       ctx.strokeStyle = 'rgba(155, 231, 255, 0.6)';
       ctx.setLineDash([8, 6]);
@@ -625,7 +1072,6 @@
       ctx.font = `500 15px ${CONFIG.font}`;
       ctx.fillText('Gameplay is not built yet. This chamber only checks the engine.', 70, CONFIG.floorY + 90);
 
-      // Mouse reticle
       const m = Input.mouse;
       if (m.inside) {
         ctx.strokeStyle = m.down ? CONFIG.colors.copper : CONFIG.colors.ice;
@@ -759,7 +1205,6 @@
     if (next === GameState.TITLE) dom.btnStart.focus();
     else if (paused) dom.btnResume.focus();
     else if (playing && document.activeElement && document.activeElement !== document.body) {
-      // Keep Space/Enter from re-triggering a button while playing.
       document.activeElement.blur();
     }
   }
@@ -825,7 +1270,7 @@
         Hud.update();
         break;
       default:
-        break; // PAUSED: world is frozen except ambient motion
+        break;
     }
   }
 
@@ -879,7 +1324,6 @@
     requestAnimationFrame(frame);
   }
 
-  // Handy for console experiments while developing later phases.
   window.FrostValve = { CONFIG, game, Input, Renderer, LevelManager, LevelRegistry };
 
   boot();
