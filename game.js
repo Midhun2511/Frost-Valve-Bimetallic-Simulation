@@ -1,14 +1,14 @@
 /* ==========================================================================
    Frost Valve: Bimetallic Simulation
-   Phase 2: Cryogenic Vault Environment
+   Phase 3: Bimetallic Thermal Strip System
 
    File map
      1. CONFIG & constants
      2. Game state (custom state variables)
      3. Input (keyboard + mouse)
      4. Renderer (responsive canvas, world <-> screen)
-     5. Drawing helpers (BimetalStrip)
-     6. Environment (cryogenic vault backdrop)  <-- EXPANDED
+     5. Drawing helpers (BimetalStrip)  <-- EXPANDED
+     6. Environment (cryogenic vault backdrop)
      7. Levels (base class, registry, manager)
      8. Scenes & HUD
      9. Game flow (start / restart / pause / menu)
@@ -30,6 +30,16 @@
     floorY: 520,
     door: { x: 820, y: 310, r: 210 },
     tempRangeC: { min: -196, max: -40 },
+    // Phase 3: strip system constants
+    strip: {
+      bendSpeed: 2.2,        // radians per second when key held
+      bendMax: 1.1,          // max bend angle
+      bendStep: 0.12,        // per-frame bend increment for smooth animation
+      heatMin: -1,           // normalized heat min
+      heatMax: 1,            // normalized heat max
+      selectRadius: 60,      // click detection radius
+      hoverRadius: 70,
+    },
     colors: {
       abyss: '#050d16',
       hull: '#0c1a28',
@@ -39,7 +49,6 @@
       copper: '#d4824a',
       steel: '#8da2b3',
       alarm: '#ff6a57',
-      // Phase 2 additions
       pipe: '#1d3d5a',
       pipeLight: '#2c5a7f',
       pipeDark: '#0b1a29',
@@ -52,6 +61,12 @@
       floorTile: '#0f2438',
       floorDark: '#071525',
       warningStripe: '#d4a84a',
+      // Phase 3 additions
+      stripSelected: '#9be7ff',
+      stripHover: '#e6f5fb',
+      stripShadow: '#050d16',
+      heatCold: '#4ab8e0',
+      heatWarm: '#d4824a',
     },
     font: '"Bahnschrift","DIN Alternate","Arial Narrow","Helvetica Neue",Arial,sans-serif',
   });
@@ -79,6 +94,9 @@
       temperature: 0,
       pressure: 0,
       valveOpen: 0,
+      // Phase 3: strip system state
+      selectedStrip: -1,
+      strips: [],           // array of strip objects
     };
   }
 
@@ -267,27 +285,112 @@
   };
 
   /* ------------------------------------------------------------------------
-     5. DRAWING HELPERS
+     5. DRAWING HELPERS (Phase 3 - expanded BimetalStrip)
      ------------------------------------------------------------------------ */
 
   const lerp = (a, b, t) => a + (b - a) * t;
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
+  /**
+   * Phase 3: Interactive BimetalStrip
+   * - Can be selected, hovered, and bent with keyboard
+   * - Has individual heat value
+   * - Smooth bend animation
+   * - Visual feedback for selection and bending
+   */
   class BimetalStrip {
-    constructor({ x, y, length = 300, thickness = 18, segments = 28 }) {
+    constructor({ x, y, length = 300, thickness = 18, segments = 28, id = 0, initialHeat = 0 }) {
       this.x = x;
       this.y = y;
       this.length = length;
       this.thickness = thickness;
       this.segments = segments;
-      this.bend = 0;
+      this.id = id;
+
+      // Phase 3: interactive properties
+      this.bend = 0;              // current bend angle (radians)
+      this.targetBend = 0;        // target bend for smooth animation
+      this.heat = initialHeat;    // normalized heat: -1 (cold) .. +1 (warm)
+      this.selected = false;
+      this.hovered = false;
+      this.bendingLeft = false;
+      this.bendingRight = false;
+      this.bendVelocity = 0;      // for spring animation
+      this.glowIntensity = 0;     // animated glow
+
+      // Bounds for click detection (computed in _points)
+      this._cachedPoints = null;
+      this._bounds = null;
     }
 
+    /** Set the bend directly (for non-interactive use). */
+    setBend(bend) {
+      this.bend = clamp(bend, -CONFIG.strip.bendMax, CONFIG.strip.bendMax);
+      this.targetBend = this.bend;
+    }
+
+    /** Set temperature (legacy API, maps to bend). */
     setTemperature(t) {
-      this.bend = clamp(t, -1, 1) * 1.1;
+      this.setBend(clamp(t, -1, 1) * CONFIG.strip.bendMax);
+      this.heat = clamp(t, -1, 1);
     }
 
+    /** Phase 3: Start bending left (A key). */
+    startBendLeft() {
+      this.bendingLeft = true;
+      this.bendingRight = false;
+    }
+
+    /** Phase 3: Start bending right (D key). */
+    startBendRight() {
+      this.bendingRight = true;
+      this.bendingLeft = false;
+    }
+
+    /** Phase 3: Stop bending. */
+    stopBending() {
+      this.bendingLeft = false;
+      this.bendingRight = false;
+    }
+
+    /** Phase 3: Update bend animation and heat. */
+    update(dt) {
+      // Keyboard bending
+      if (this.bendingLeft) {
+        this.targetBend -= CONFIG.strip.bendSpeed * dt;
+      }
+      if (this.bendingRight) {
+        this.targetBend += CONFIG.strip.bendSpeed * dt;
+      }
+      this.targetBend = clamp(this.targetBend, -CONFIG.strip.bendMax, CONFIG.strip.bendMax);
+
+      // Smooth spring animation toward targetBend
+      const stiffness = 180;
+      const damping = 18;
+      const displacement = this.targetBend - this.bend;
+      const springForce = displacement * stiffness;
+      const dampForce = -this.bendVelocity * damping;
+      this.bendVelocity += (springForce + dampForce) * dt;
+      this.bend += this.bendVelocity * dt;
+
+      // Clamp bend
+      this.bend = clamp(this.bend, -CONFIG.strip.bendMax, CONFIG.strip.bendMax);
+
+      // Update heat from bend (heat is proportional to bend)
+      this.heat = clamp(this.bend / CONFIG.strip.bendMax, -1, 1);
+
+      // Glow animation
+      this.glowIntensity = 0.5 + 0.5 * Math.sin(game.clock * 3 + this.id * 1.5);
+
+      // Clear cached points
+      this._cachedPoints = null;
+      this._bounds = null;
+    }
+
+    /** Phase 3: Get world-space points along the strip. */
     _points() {
+      if (this._cachedPoints) return this._cachedPoints;
+
       const pts = [{ x: this.x, y: this.y, a: 0 }];
       const ds = this.length / this.segments;
       let px = this.x;
@@ -298,7 +401,180 @@
         py += Math.sin(mid) * ds;
         pts.push({ x: px, y: py, a: -this.bend * ((i + 1) / this.segments) });
       }
+      this._cachedPoints = pts;
       return pts;
+    }
+
+    /** Phase 3: Compute axis-aligned bounds for hit testing. */
+    _computeBounds() {
+      if (this._bounds) return this._bounds;
+      const pts = this._points();
+      const h = this.thickness / 2;
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (const p of pts) {
+        const x0 = p.x - Math.sin(p.a) * h;
+        const y0 = p.y + Math.cos(p.a) * h;
+        const x1 = p.x + Math.sin(p.a) * h;
+        const y1 = p.y - Math.cos(p.a) * h;
+        minX = Math.min(minX, x0, x1);
+        minY = Math.min(minY, y0, y1);
+        maxX = Math.max(maxX, x0, x1);
+        maxY = Math.max(maxY, y0, y1);
+      }
+      this._bounds = { minX, minY, maxX, maxY };
+      return this._bounds;
+    }
+
+    /** Phase 3: Check if a world-space point hits this strip. */
+    hitTest(wx, wy) {
+      const b = this._computeBounds();
+      const pad = 12;
+      return wx >= b.minX - pad && wx <= b.maxX + pad &&
+             wy >= b.minY - pad && wy <= b.maxY + pad;
+    }
+
+    /** Phase 3: Draw the strip with selection/hover/bend feedback. */
+    render(ctx) {
+      const pts = this._points();
+      const h = this.thickness / 2;
+      const c = CONFIG.colors;
+      const heat = clamp(this.heat, -1, 1);
+
+      ctx.save();
+
+      // ---- Selection/hover highlight ----
+      if (this.selected || this.hovered) {
+        const highlightColor = this.selected ? c.stripSelected : c.stripHover;
+        const highlightAlpha = this.selected ? 0.25 + this.glowIntensity * 0.15 : 0.15;
+        ctx.save();
+        ctx.shadowColor = highlightColor;
+        ctx.shadowBlur = this.selected ? 18 : 10;
+        ctx.globalAlpha = highlightAlpha;
+        this._layer(ctx, pts, -h - 4, h + 4);
+        ctx.fillStyle = highlightColor;
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // ---- Temperature glow ----
+      const heatGlowColor = heat < 0 ? c.heatCold : c.heatWarm;
+      ctx.shadowColor = heatGlowColor;
+      ctx.shadowBlur = 8 + Math.abs(heat) * 22;
+
+      // ---- Steel layer (top) ----
+      this._layer(ctx, pts, -h, 0);
+      ctx.fillStyle = c.steel;
+      ctx.fill();
+
+      // ---- Copper layer (bottom) ----
+      this._layer(ctx, pts, 0, h);
+      ctx.fillStyle = c.copper;
+      ctx.fill();
+
+      ctx.shadowBlur = 0;
+
+      // ---- Seam between metals ----
+      ctx.beginPath();
+      pts.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+      ctx.strokeStyle = 'rgba(5, 13, 22, 0.55)';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      // ---- Bend indicator arrows when bending ----
+      if (this.bendingLeft || this.bendingRight) {
+        const tip = pts[pts.length - 1];
+        const dir = this.bendingLeft ? -1 : 1;
+        ctx.save();
+        ctx.translate(tip.x, tip.y);
+        ctx.rotate(tip.a + (dir * Math.PI / 2));
+        ctx.strokeStyle = c.stripSelected;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(0, -12);
+        ctx.lineTo(0, -24);
+        ctx.moveTo(-6, -18);
+        ctx.lineTo(0, -24);
+        ctx.lineTo(6, -18);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // ---- Fixed mount at root ----
+      ctx.fillStyle = c.hullLight;
+      ctx.strokeStyle = this.selected ? c.stripSelected : c.ice;
+      ctx.lineWidth = this.selected ? 3 : 2;
+      ctx.beginPath();
+      ctx.rect(this.x - 26, this.y - h - 14, 26, this.thickness + 28);
+      ctx.fill();
+      ctx.stroke();
+
+      // Mount rivets
+      ctx.fillStyle = this.selected ? c.stripSelected : c.ice;
+      ctx.beginPath();
+      ctx.arc(this.x - 13, this.y - h - 4, 2.5, 0, Math.PI * 2);
+      ctx.arc(this.x - 13, this.y + h + 4, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      // ---- Heat value label ----
+      this._renderHeatLabel(ctx, pts, heat);
+
+      // ---- Selection ring on root when selected ----
+      if (this.selected) {
+        ctx.strokeStyle = c.stripSelected;
+        ctx.lineWidth = 2;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.arc(this.x - 13, this.y, 22, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      ctx.restore();
+    }
+
+    /** Phase 3: Draw the heat value near the strip. */
+    _renderHeatLabel(ctx, pts, heat) {
+      const c = CONFIG.colors;
+      const tip = pts[pts.length - 1];
+      const labelX = tip.x + 16;
+      const labelY = tip.y - 10;
+
+      // Convert normalized heat to temperature in Celsius
+      const { min, max } = CONFIG.tempRangeC;
+      const tempC = Math.round(lerp(min, max, (heat + 1) / 2));
+
+      // Heat bar background
+      const barW = 60;
+      const barH = 8;
+      const barX = labelX;
+      const barY = labelY;
+
+      ctx.save();
+      ctx.fillStyle = 'rgba(5, 13, 22, 0.75)';
+      ctx.fillRect(barX - 2, barY - 16, barW + 4, barH + 22);
+
+      // Heat bar fill
+      const fillFrac = (heat + 1) / 2;
+      const barGrad = ctx.createLinearGradient(barX, 0, barX + barW, 0);
+      barGrad.addColorStop(0, c.heatCold);
+      barGrad.addColorStop(0.5, c.steel);
+      barGrad.addColorStop(1, c.heatWarm);
+      ctx.fillStyle = barGrad;
+      ctx.fillRect(barX, barY, barW * fillFrac, barH);
+
+      // Bar border
+      ctx.strokeStyle = this.selected ? c.stripSelected : 'rgba(155, 231, 255, 0.5)';
+      ctx.lineWidth = this.selected ? 2 : 1;
+      ctx.strokeRect(barX, barY, barW, barH);
+
+      // Temperature text
+      ctx.font = `600 12px ${CONFIG.font}`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'bottom';
+      ctx.fillStyle = this.selected ? c.stripSelected : c.frost;
+      ctx.fillText(`${tempC}°C`, barX, barY - 4);
+
+      ctx.restore();
     }
 
     _layer(ctx, pts, o0, o1) {
@@ -315,58 +591,16 @@
       }
       ctx.closePath();
     }
-
-    render(ctx) {
-      const pts = this._points();
-      const h = this.thickness / 2;
-      const c = CONFIG.colors;
-      const heat = clamp(this.bend / 1.1, -1, 1);
-
-      ctx.save();
-
-      ctx.shadowColor = heat < 0 ? c.ice : c.copper;
-      ctx.shadowBlur = 8 + Math.abs(heat) * 22;
-
-      this._layer(ctx, pts, -h, 0);
-      ctx.fillStyle = c.steel;
-      ctx.fill();
-
-      this._layer(ctx, pts, 0, h);
-      ctx.fillStyle = c.copper;
-      ctx.fill();
-
-      ctx.shadowBlur = 0;
-
-      ctx.beginPath();
-      pts.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
-      ctx.strokeStyle = 'rgba(5, 13, 22, 0.55)';
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-
-      ctx.fillStyle = c.hullLight;
-      ctx.strokeStyle = c.ice;
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.rect(this.x - 26, this.y - h - 14, 26, this.thickness + 28);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = c.ice;
-      ctx.beginPath();
-      ctx.arc(this.x - 13, this.y - h - 4, 2.5, 0, Math.PI * 2);
-      ctx.arc(this.x - 13, this.y + h + 4, 2.5, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.restore();
-    }
   }
 
+  /** Creates the strip that sits across the vault door's dial. */
   function createDoorStrip() {
     const { x, y } = CONFIG.door;
-    return new BimetalStrip({ x: x - 150, y, length: 300, thickness: 18 });
+    return new BimetalStrip({ x: x - 150, y, length: 300, thickness: 18, id: 0 });
   }
 
   /* ------------------------------------------------------------------------
-     6. ENVIRONMENT: cryogenic vault backdrop (Phase 2 - expanded)
+     6. ENVIRONMENT: cryogenic vault backdrop
      ------------------------------------------------------------------------ */
 
   const Environment = {
@@ -1025,7 +1259,7 @@
   };
 
   /* ------------------------------------------------------------------------
-     7. LEVELS
+     7. LEVELS (Phase 3 - interactive strip system)
      ------------------------------------------------------------------------ */
 
   class Level {
@@ -1042,19 +1276,136 @@
     static meta = { id: 1, label: 'Chamber 01' };
 
     init() {
-      this.strip = createDoorStrip();
+      // Phase 3: Create multiple interactive strips
+      const doorX = CONFIG.door.x;
+      const doorY = CONFIG.door.y;
+
+      // Main door strip (horizontal, centered on door)
+      const mainStrip = new BimetalStrip({
+        x: doorX - 150,
+        y: doorY,
+        length: 300,
+        thickness: 18,
+        id: 0,
+        initialHeat: 0,
+      });
+
+      // Secondary strip (angled, below the door)
+      const secondStrip = new BimetalStrip({
+        x: doorX - 120,
+        y: doorY + 140,
+        length: 240,
+        thickness: 16,
+        id: 1,
+        initialHeat: 0,
+      });
+      secondStrip.setBend(-0.3); // slightly bent
+
+      // Third strip (on the left wall)
+      const thirdStrip = new BimetalStrip({
+        x: 180,
+        y: 320,
+        length: 200,
+        thickness: 14,
+        id: 2,
+        initialHeat: 0,
+      });
+      thirdStrip.setBend(0.25);
+
+      // Fourth strip (bottom right)
+      const fourthStrip = new BimetalStrip({
+        x: 900,
+        y: 480,
+        length: 180,
+        thickness: 14,
+        id: 3,
+        initialHeat: 0,
+      });
+      fourthStrip.setBend(-0.15);
+
+      this.strips = [mainStrip, secondStrip, thirdStrip, fourthStrip];
+      game.session.strips = this.strips;
+      game.session.selectedStrip = -1;
+
+      // Placeholder valve box
       this.valveBox = { x: 980, y: 440, w: 150, h: 60 };
     }
 
-    update() {
-      const s = this.game.session;
-      s.temperature = Math.sin(s.time * 0.5) * 0.7;
-      this.strip.setTemperature(s.temperature);
+    update(dt) {
+      const strips = this.strips;
+
+      // Phase 3: Handle mouse click selection
+      if (Input.mouse.clicked && Input.mouse.inside) {
+        const mx = Input.mouse.worldX;
+        const my = Input.mouse.worldY;
+
+        let clickedStrip = -1;
+        // Check in reverse order (top-most first)
+        for (let i = strips.length - 1; i >= 0; i--) {
+          if (strips[i].hitTest(mx, my)) {
+            clickedStrip = i;
+            break;
+          }
+        }
+
+        // Deselect all, then select clicked
+        for (let i = 0; i < strips.length; i++) {
+          strips[i].selected = (i === clickedStrip);
+        }
+        game.session.selectedStrip = clickedStrip;
+      }
+
+      // Phase 3: Handle keyboard bending for selected strip
+      const selectedIdx = game.session.selectedStrip;
+      if (selectedIdx >= 0 && selectedIdx < strips.length) {
+        const strip = strips[selectedIdx];
+        const leftDown = Input.isDown('KeyA') || Input.isDown('ArrowLeft');
+        const rightDown = Input.isDown('KeyD') || Input.isDown('ArrowRight');
+
+        if (leftDown && !rightDown) {
+          strip.startBendLeft();
+        } else if (rightDown && !leftDown) {
+          strip.startBendRight();
+        } else {
+          strip.stopBending();
+        }
+      } else {
+        // No strip selected, stop all bending
+        for (const strip of strips) {
+          strip.stopBending();
+        }
+      }
+
+      // Phase 3: Update all strips (animation, heat)
+      for (const strip of strips) {
+        strip.update(dt);
+      }
+
+      // Phase 3: Update hover state
+      const mx = Input.mouse.worldX;
+      const my = Input.mouse.worldY;
+      for (let i = 0; i < strips.length; i++) {
+        strips[i].hovered = Input.mouse.inside && strips[i].hitTest(mx, my) && i !== selectedIdx;
+      }
+
+      // Update session temperature from selected strip (or average)
+      if (selectedIdx >= 0 && selectedIdx < strips.length) {
+        game.session.temperature = strips[selectedIdx].heat;
+      } else {
+        // Average of all strips
+        let sum = 0;
+        for (const s of strips) sum += s.heat;
+        game.session.temperature = sum / strips.length;
+      }
     }
 
     render(ctx) {
-      this.strip.render(ctx);
+      // Phase 3: Render all strips
+      for (const strip of this.strips) {
+        strip.render(ctx);
+      }
 
+      // Placeholder valve outline
       const b = this.valveBox;
       ctx.strokeStyle = 'rgba(155, 231, 255, 0.6)';
       ctx.setLineDash([8, 6]);
@@ -1068,10 +1419,12 @@
       ctx.textBaseline = 'alphabetic';
       ctx.fillText('Coolant valve (placeholder)', b.x - 10, b.y + b.h + 28);
 
+      // Phase 3: Instructions
       ctx.fillStyle = 'rgba(230, 245, 251, 0.6)';
       ctx.font = `500 15px ${CONFIG.font}`;
-      ctx.fillText('Gameplay is not built yet. This chamber only checks the engine.', 70, CONFIG.floorY + 90);
+      ctx.fillText('Click a strip to select. Use A / D to bend it. Watch the heat value.', 70, CONFIG.floorY + 90);
 
+      // Mouse reticle
       const m = Input.mouse;
       if (m.inside) {
         ctx.strokeStyle = m.down ? CONFIG.colors.copper : CONFIG.colors.ice;
@@ -1080,6 +1433,47 @@
         ctx.arc(m.worldX, m.worldY, 12, 0, Math.PI * 2);
         ctx.stroke();
       }
+
+      // Phase 3: Selected strip info panel
+      if (game.session.selectedStrip >= 0) {
+        const strip = this.strips[game.session.selectedStrip];
+        this._renderSelectedInfo(ctx, strip);
+      }
+    }
+
+    _renderSelectedInfo(ctx, strip) {
+      const c = CONFIG.colors;
+      const panelW = 200;
+      const panelH = 70;
+      const panelX = 20;
+      const panelY = 160;
+
+      // Panel background
+      ctx.fillStyle = 'rgba(8, 20, 34, 0.85)';
+      ctx.fillRect(panelX, panelY, panelW, panelH);
+      ctx.strokeStyle = c.stripSelected;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(panelX, panelY, panelW, panelH);
+
+      // Title
+      ctx.font = `600 13px ${CONFIG.font}`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillStyle = c.stripSelected;
+      ctx.fillText(`Strip #${strip.id} — Selected`, panelX + 10, panelY + 8);
+
+      // Heat value
+      const { min, max } = CONFIG.tempRangeC;
+      const tempC = Math.round(lerp(min, max, (strip.heat + 1) / 2));
+      ctx.font = `700 18px ${CONFIG.font}`;
+      ctx.fillStyle = c.frost;
+      ctx.fillText(`${tempC}°C`, panelX + 10, panelY + 28);
+
+      // Bend angle
+      ctx.font = `500 12px ${CONFIG.font}`;
+      ctx.fillStyle = 'rgba(230, 245, 251, 0.7)';
+      const bendDeg = Math.round((strip.bend / CONFIG.strip.bendMax) * 45);
+      ctx.fillText(`Bend: ${bendDeg > 0 ? '+' : ''}${bendDeg}°`, panelX + 10, panelY + 52);
     }
   }
 
@@ -1162,6 +1556,8 @@
       `Mouse ${Input.mouse.worldX.toFixed(0)}, ${Input.mouse.worldY.toFixed(0)}`,
       `Canvas ${Renderer.cssWidth}x${Renderer.cssHeight} @${Renderer.dpr}x`,
       `Keys ${[...Input.keys].join(' ') || '-'}`,
+      `Selected ${game.session.selectedStrip}`,
+      `Strips ${game.session.strips.length}`,
     ];
     ctx.font = `500 13px ${CONFIG.font}`;
     ctx.textAlign = 'left';
