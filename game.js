@@ -1556,9 +1556,15 @@
         session.temperature = sum / strips.length;
       }
 
-      // Tutorial progression: when latch activated → complete
-      if (session.tutorialStep < 3 && this.latches[0].activated) {
-        session.tutorialStep = 3;
+      // Tutorial progression: advance to the activation hint once exact match is reached
+      if (session.tutorialStep < 3 && selectedIdx >= 0 && selectedIdx < strips.length) {
+        if (strips[selectedIdx].isExactMatch()) {
+          session.tutorialStep = 3;
+        }
+      }
+
+      // Tutorial complete once the latch is activated
+      if (this.latches[0].activated) {
         session.tutorialComplete = true;
       }
     }
