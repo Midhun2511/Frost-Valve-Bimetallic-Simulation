@@ -1,6 +1,6 @@
 /* ==========================================================================
    Frost Valve: Bimetallic Simulation
-   Phase 7: Level 1 – Tutorial and Feedback
+   Phase 8: Level 2 – Dual Valve Chamber
 
    File map
      1. CONFIG & constants
@@ -9,7 +9,7 @@
      4. Renderer (responsive canvas, world <-> screen)
      5. Drawing helpers (BimetalStrip + HeatCalc + TutorialSystem)
      6. Environment (cryogenic vault backdrop)
-     7. Levels (base class, registry, manager, FrozenInitiation)
+     7. Levels (base class, registry, manager, FrozenInitiation, DualValveChamber)
      8. Scenes & HUD
      9. Game flow (start / restart / pause / menu)
     10. Main loop & boot
@@ -96,9 +96,13 @@
       tutorialAccent: '#9be7ff',
       completeGreen: '#4ade80',
       completeGreenGlow: '#86efac',
+      laneA: '#9be7ff',
+      laneB: '#d4824a',
+      laneAGlow: 'rgba(155, 231, 255, 0.35)',
+      laneBGlow: 'rgba(212, 130, 74, 0.35)',
+      lockGray: '#5a6a78',
     },
     font: '"Bahnschrift","DIN Alternate","Arial Narrow","Helvetica Neue",Arial,sans-serif',
-    // Phase 7 additions
     tutorial: {
       pulseSpeed: 3.5,
       arrowBob: 6,
@@ -110,6 +114,13 @@
       doorOpenDelay: 0.35,
       doorOpenTime: 0.8,
       confettiCount: 28,
+    },
+    // Phase 8 additions
+    level2: {
+      moves: 16,
+      latchCount: 2,
+      stripCount: 4,
+      targetTemps: [75, 40],
     },
   });
 
@@ -151,7 +162,6 @@
       levelComplete: false,
       tutorialStep: 0,
       tutorialComplete: false,
-      // Phase 7 additions
       tutorialDismissed: false,
       tutorialHintTimer: 0,
       firstSelectionDone: false,
@@ -388,7 +398,7 @@
   };
 
   /* ------------------------------------------------------------------------
-     Phase 7: Tutorial system — non-blocking guidance
+     Phase 7/8: Tutorial system — non-blocking guidance
      ------------------------------------------------------------------------ */
 
   const TutorialSystem = {
@@ -1618,7 +1628,7 @@
   };
 
   /* ------------------------------------------------------------------------
-     7. LEVELS (Phase 7 - Level 1: Frozen Initiation)
+     7. LEVELS
      ------------------------------------------------------------------------ */
 
   class Level {
@@ -1630,6 +1640,10 @@
     render(/* ctx */) {}
     destroy() {}
   }
+
+  // ========================================================================
+  // LEVEL 1: Frozen Initiation (Phase 7)
+  // ========================================================================
 
   class FrozenInitiation extends Level {
     static meta = { id: 1, label: 'Frozen Initiation' };
@@ -1672,7 +1686,6 @@
       game.session.levelComplete = false;
       game.session.tutorialStep = 0;
       game.session.tutorialComplete = false;
-      // Phase 7
       game.session.tutorialDismissed = false;
       game.session.tutorialHintTimer = 0;
       game.session.firstSelectionDone = false;
@@ -1707,25 +1720,21 @@
         if (session.matchFeedback.timer <= 0) session.matchFeedback = null;
       }
 
-      // Phase 7: refund popup timer
       if (session.refundPopup) {
         session.refundPopup.timer -= dt;
         session.refundPopup.y -= 30 * dt;
         if (session.refundPopup.timer <= 0) session.refundPopup = null;
       }
 
-      // Phase 7: latch animation timer
       if (session.latchAnim) {
         session.latchAnim.timer -= dt;
         if (session.latchAnim.timer <= 0) session.latchAnim = null;
       }
 
-      // Phase 7: door open progress
       if (session.doorOpenProgress < 1 && this.latches.every(l => l.activated)) {
         session.doorOpenProgress = Math.min(1, session.doorOpenProgress + dt / CONFIG.latchAnim.doorOpenTime);
       }
 
-      // Phase 7: completion particles
       if (session.completionAnim) {
         const ca = session.completionAnim;
         ca.timer -= dt;
@@ -1738,7 +1747,6 @@
         if (ca.timer <= 0) session.completionAnim = null;
       }
 
-      // Mouse selection
       if (Input.mouse.clicked && Input.mouse.inside) {
         const mx = Input.mouse.worldX;
         const my = Input.mouse.worldY;
@@ -1762,7 +1770,6 @@
         }
       }
 
-      // Keyboard bending
       const canBend = session.movesRemaining > 0 && game.state === GameState.PLAYING;
       const selectedIdx = session.selectedStrip;
       if (selectedIdx >= 0 && selectedIdx < strips.length) {
@@ -1783,7 +1790,6 @@
 
       for (const strip of strips) strip.update(dt, canBend);
 
-      // Move consumption
       if (selectedIdx >= 0 && selectedIdx < strips.length && canBend) {
         const strip = strips[selectedIdx];
         if (!strip.latched && strip.hasChangedStep() && session.moveConsumeTimer <= 0) {
@@ -1802,7 +1808,6 @@
         }
       }
 
-      // Pending game over
       if (session.pendingGameOver && session.movePulse <= 0.1) {
         session.pendingGameOver = false;
         const allLatchesDone = this.latches.every(l => l.activated);
@@ -1812,14 +1817,12 @@
         }
       }
 
-      // Hover
       const mx = Input.mouse.worldX;
       const my = Input.mouse.worldY;
       for (let i = 0; i < strips.length; i++) {
         strips[i].hovered = Input.mouse.inside && strips[i].hitTest(mx, my) && i !== selectedIdx;
       }
 
-      // Session temperature
       if (selectedIdx >= 0 && selectedIdx < strips.length) {
         session.temperature = strips[selectedIdx].heat;
       } else {
@@ -1828,7 +1831,6 @@
         session.temperature = sum / strips.length;
       }
 
-      // Tutorial progression
       if (session.tutorialStep < 3 && selectedIdx >= 0 && selectedIdx < strips.length) {
         if (strips[selectedIdx].isExactMatch()) {
           session.tutorialStep = 3;
@@ -1848,46 +1850,36 @@
       const session = game.session;
       const c = CONFIG.colors;
 
-      // Phase 7: strip highlight (under strips)
       if (this.strips[0]) {
         TutorialSystem.renderStripHighlight(ctx, this.strips[0]);
       }
 
-      // Latches
       for (const latch of this.latches) {
         this._renderLatch(ctx, latch);
       }
 
-      // Strips
       for (const strip of this.strips) {
         strip.render(ctx);
       }
 
-      // Phase 7: context callouts
       if (session.selectedStrip >= 0) {
         const strip = this.strips[session.selectedStrip];
         TutorialSystem.renderBendCallout(ctx, strip);
         TutorialSystem.renderMatchCallout(ctx, strip);
       }
 
-      // Existing tutorial panel
       this._renderTutorialPanel(ctx);
-
-      // Phase 7: active hint panel
       TutorialSystem.renderHintPanel(ctx, this);
 
-      // Selected strip info
       if (session.selectedStrip >= 0) {
         const strip = this.strips[session.selectedStrip];
         this._renderSelectedInfo(ctx, strip);
       }
 
-      // Match feedback
       if (session.matchFeedback) {
         this._renderMatchFeedback(ctx);
       }
 
-      // Phase 7: refund popup
       if (session.refundPopup) {
         const rp = session.refundPopup;
         const alpha = clamp(rp.timer / 1.0, 0, 1);
@@ -1903,23 +1895,17 @@
         ctx.restore();
       }
 
-      // Phase 7: latch activation beam animation
       if (session.latchAnim) {
         this._renderLatchBeam(ctx, session.latchAnim);
       }
 
-      // Phase 7: completion animation
       if (session.completionAnim) {
         this._renderCompletionAnim(ctx, session.completionAnim);
       }
 
-      // Move panel
       this._renderMovePanel(ctx);
-
-      // Latch counter
       this._renderLatchCounter(ctx);
 
-      // Mouse reticle
       const m = Input.mouse;
       if (m.inside) {
         ctx.strokeStyle = m.down ? c.copper : c.ice;
@@ -2302,6 +2288,735 @@
     }
   }
 
+  // ========================================================================
+  // LEVEL 2: Dual Valve Chamber (Phase 8)
+  // ========================================================================
+
+  class DualValveChamber extends Level {
+    static meta = { id: 2, label: 'Dual Valve Chamber' };
+
+    init() {
+      const s = CONFIG.level2;
+      const session = game.session;
+
+      // --- Lane A (upper) — two strips, target 75° ---
+      const stripA1 = new BimetalStrip({
+        x: 170, y: 250,
+        length: 240, thickness: 18, id: 0,
+        initialHeat: HeatCalc.tempToHeat(30),
+        targetHeat: HeatCalc.tempToHeat(s.targetTemps[0]),
+      });
+      stripA1.setBend(HeatCalc.tempToHeat(30) * CONFIG.strip.bendMax);
+
+      const stripA2 = new BimetalStrip({
+        x: 170, y: 320,
+        length: 220, thickness: 16, id: 1,
+        initialHeat: HeatCalc.tempToHeat(50),
+        targetHeat: HeatCalc.tempToHeat(s.targetTemps[0]),
+      });
+      stripA2.setBend(HeatCalc.tempToHeat(50) * CONFIG.strip.bendMax);
+
+      // --- Lane B (lower) — two strips, target 40° ---
+      const stripB1 = new BimetalStrip({
+        x: 170, y: 410,
+        length: 240, thickness: 18, id: 2,
+        initialHeat: HeatCalc.tempToHeat(65),
+        targetHeat: HeatCalc.tempToHeat(s.targetTemps[1]),
+      });
+      stripB1.setBend(HeatCalc.tempToHeat(65) * CONFIG.strip.bendMax);
+
+      const stripB2 = new BimetalStrip({
+        x: 170, y: 480,
+        length: 220, thickness: 16, id: 3,
+        initialHeat: HeatCalc.tempToHeat(25),
+        targetHeat: HeatCalc.tempToHeat(s.targetTemps[1]),
+      });
+      stripB2.setBend(HeatCalc.tempToHeat(25) * CONFIG.strip.bendMax);
+
+      this.strips = [stripA1, stripA2, stripB1, stripB2];
+      this.laneGroups = [
+        { id: 0, label: 'LANE A', color: CONFIG.colors.laneA, glow: CONFIG.colors.laneAGlow, strips: [stripA1, stripA2], targetTemp: s.targetTemps[0], latchIndex: 0 },
+        { id: 1, label: 'LANE B', color: CONFIG.colors.laneB, glow: CONFIG.colors.laneBGlow, strips: [stripB1, stripB2], targetTemp: s.targetTemps[1], latchIndex: 1 },
+      ];
+      this.latches = [
+        {
+          id: 0,
+          laneId: 0,
+          strip: stripA1,  // primary strip for lane A
+          activated: false,
+          position: { x: 500, y: 270 },
+          targetTemp: s.targetTemps[0],
+        },
+        {
+          id: 1,
+          laneId: 1,
+          strip: stripB1,  // primary strip for lane B
+          activated: false,
+          position: { x: 500, y: 430 },
+          targetTemp: s.targetTemps[1],
+        },
+      ];
+
+      session.strips = this.strips;
+      session.latches = this.latches;
+      session.selectedStrip = -1;
+      session.matchFeedback = null;
+      session.matchCount = 0;
+      session.movesRemaining = s.moves;
+      session.movesMax = s.moves;
+      session.moveConsumeTimer = 0;
+      session.movePulse = 0;
+      session.moveRefundFlash = 0;
+      session.pendingGameOver = false;
+      session.gameOverReason = null;
+      session.levelComplete = false;
+      session.tutorialStep = 4; // Skip tutorial for Level 2
+      session.tutorialComplete = true;
+      session.tutorialDismissed = true;
+      session.tutorialHintTimer = 0;
+      session.firstSelectionDone = true;
+      session.bendExplained = true;
+      session.matchExplained = true;
+      session.refundExplained = true;
+      session.refundPopup = null;
+      session.latchAnim = null;
+      session.doorOpenProgress = 0;
+      session.completionAnim = null;
+    }
+
+    update(dt) {
+      const strips = this.strips;
+      const session = game.session;
+
+      if (session.moveConsumeTimer > 0) session.moveConsumeTimer -= dt;
+      if (session.movePulse > 0) session.movePulse = Math.max(0, session.movePulse - dt * 3);
+      if (session.moveRefundFlash > 0) session.moveRefundFlash = Math.max(0, session.moveRefundFlash - dt * 2.5);
+
+      if (session.matchFeedback) {
+        session.matchFeedback.timer -= dt;
+        if (session.matchFeedback.timer <= 0) session.matchFeedback = null;
+      }
+
+      if (session.refundPopup) {
+        session.refundPopup.timer -= dt;
+        session.refundPopup.y -= 30 * dt;
+        if (session.refundPopup.timer <= 0) session.refundPopup = null;
+      }
+
+      if (session.latchAnim) {
+        session.latchAnim.timer -= dt;
+        if (session.latchAnim.timer <= 0) session.latchAnim = null;
+      }
+
+      if (session.doorOpenProgress < 1 && this.latches.every(l => l.activated)) {
+        session.doorOpenProgress = Math.min(1, session.doorOpenProgress + dt / CONFIG.latchAnim.doorOpenTime);
+      }
+
+      if (session.completionAnim) {
+        const ca = session.completionAnim;
+        ca.timer -= dt;
+        for (const p of ca.particles) {
+          p.x += p.vx * dt;
+          p.y += p.vy * dt;
+          p.vy += 180 * dt;
+          p.life -= dt;
+        }
+        if (ca.timer <= 0) session.completionAnim = null;
+      }
+
+      // --- Mouse selection ---
+      if (Input.mouse.clicked && Input.mouse.inside) {
+        const mx = Input.mouse.worldX;
+        const my = Input.mouse.worldY;
+
+        let clickedStrip = -1;
+        for (let i = strips.length - 1; i >= 0; i--) {
+          if (strips[i].hitTest(mx, my)) {
+            clickedStrip = i;
+            break;
+          }
+        }
+
+        for (let i = 0; i < strips.length; i++) {
+          strips[i].selected = (i === clickedStrip);
+        }
+        session.selectedStrip = clickedStrip;
+      }
+
+      // --- Keyboard bending (independent per strip) ---
+      const canBend = session.movesRemaining > 0 && game.state === GameState.PLAYING;
+      const selectedIdx = session.selectedStrip;
+      if (selectedIdx >= 0 && selectedIdx < strips.length) {
+        const strip = strips[selectedIdx];
+        const leftDown = Input.isDown('KeyA') || Input.isDown('ArrowLeft');
+        const rightDown = Input.isDown('KeyD') || Input.isDown('ArrowRight');
+
+        if (canBend && !strip.latched) {
+          if (leftDown && !rightDown) strip.startBendLeft();
+          else if (rightDown && !leftDown) strip.startBendRight();
+          else strip.stopBending();
+        } else {
+          strip.stopBending();
+        }
+      } else {
+        for (const strip of strips) strip.stopBending();
+      }
+
+      for (const strip of strips) strip.update(dt, canBend);
+
+      // --- Move consumption (any strip change costs a move) ---
+      if (selectedIdx >= 0 && selectedIdx < strips.length && canBend) {
+        const strip = strips[selectedIdx];
+        if (!strip.latched && strip.hasChangedStep() && session.moveConsumeTimer <= 0) {
+          strip.consumeStep();
+          session.movesRemaining = Math.max(0, session.movesRemaining - 1);
+          session.moveConsumeTimer = CONFIG.moves.consumeCooldown;
+          session.movePulse = 1;
+
+          if (session.movesRemaining <= 0) {
+            const allLatchesDone = this.latches.every(l => l.activated);
+            if (!allLatchesDone) session.pendingGameOver = true;
+          }
+        }
+      }
+
+      // --- Pending game over ---
+      if (session.pendingGameOver && session.movePulse <= 0.1) {
+        session.pendingGameOver = false;
+        const allLatchesDone = this.latches.every(l => l.activated);
+        if (!allLatchesDone) {
+          session.gameOverReason = 'out_of_moves';
+          setState(GameState.GAME_OVER);
+        }
+      }
+
+      // --- Hover ---
+      const mx = Input.mouse.worldX;
+      const my = Input.mouse.worldY;
+      for (let i = 0; i < strips.length; i++) {
+        strips[i].hovered = Input.mouse.inside && strips[i].hitTest(mx, my) && i !== selectedIdx;
+      }
+
+      // --- Session temperature (average of all strips) ---
+      if (selectedIdx >= 0 && selectedIdx < strips.length) {
+        session.temperature = strips[selectedIdx].heat;
+      } else {
+        let sum = 0;
+        for (const s of strips) sum += s.heat;
+        session.temperature = sum / strips.length;
+      }
+    }
+
+    render(ctx) {
+      const session = game.session;
+      const c = CONFIG.colors;
+
+      // --- Lane backgrounds ---
+      this._renderLaneBackgrounds(ctx);
+
+      // --- Lane headers / individual heat indicators ---
+      this._renderLaneIndicators(ctx);
+
+      // --- Latches ---
+      for (const latch of this.latches) {
+        this._renderLatch(ctx, latch);
+      }
+
+      // --- Strips ---
+      for (const strip of this.strips) {
+        strip.render(ctx);
+      }
+
+      // --- Selected strip info ---
+      if (session.selectedStrip >= 0) {
+        const strip = this.strips[session.selectedStrip];
+        this._renderSelectedInfo(ctx, strip);
+      }
+
+      // --- Match feedback ---
+      if (session.matchFeedback) {
+        this._renderMatchFeedback(ctx);
+      }
+
+      // --- Refund popup ---
+      if (session.refundPopup) {
+        const rp = session.refundPopup;
+        const alpha = clamp(rp.timer / 1.0, 0, 1);
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.font = `800 20px ${CONFIG.font}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = c.moveRefund;
+        ctx.shadowColor = c.matchGreenGlow;
+        ctx.shadowBlur = 16;
+        ctx.fillText('+1 MOVE', rp.x, rp.y);
+        ctx.restore();
+      }
+
+      // --- Latch beam animation ---
+      if (session.latchAnim) {
+        this._renderLatchBeam(ctx, session.latchAnim);
+      }
+
+      // --- Completion animation ---
+      if (session.completionAnim) {
+        this._renderCompletionAnim(ctx, session.completionAnim);
+      }
+
+      // --- Move panel ---
+      this._renderMovePanel(ctx);
+
+      // --- Latch counter (with dual-lane indicator) ---
+      this._renderLatchCounter(ctx);
+
+      // --- Mouse reticle ---
+      const m = Input.mouse;
+      if (m.inside) {
+        ctx.strokeStyle = m.down ? c.copper : c.ice;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(m.worldX, m.worldY, 12, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+
+    _renderLaneBackgrounds(ctx) {
+      const laneA = this.laneGroups[0];
+      const laneB = this.laneGroups[1];
+
+      // Lane A (upper)
+      const gradA = ctx.createLinearGradient(0, 200, 0, 360);
+      gradA.addColorStop(0, 'rgba(155, 231, 255, 0)');
+      gradA.addColorStop(0.15, laneA.glow);
+      gradA.addColorStop(0.85, laneA.glow);
+      gradA.addColorStop(1, 'rgba(155, 231, 255, 0)');
+      ctx.fillStyle = gradA;
+      ctx.fillRect(140, 200, 420, 160);
+
+      ctx.strokeStyle = laneA.color;
+      ctx.globalAlpha = 0.25;
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([6, 6]);
+      ctx.strokeRect(140, 200, 420, 160);
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 1;
+
+      // Lane B (lower)
+      const gradB = ctx.createLinearGradient(0, 370, 0, 530);
+      gradB.addColorStop(0, 'rgba(212, 130, 74, 0)');
+      gradB.addColorStop(0.15, laneB.glow);
+      gradB.addColorStop(0.85, laneB.glow);
+      gradB.addColorStop(1, 'rgba(212, 130, 74, 0)');
+      ctx.fillStyle = gradB;
+      ctx.fillRect(140, 370, 420, 160);
+
+      ctx.strokeStyle = laneB.color;
+      ctx.globalAlpha = 0.25;
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([6, 6]);
+      ctx.strokeRect(140, 370, 420, 160);
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 1;
+
+      // Lane separator line
+      ctx.strokeStyle = 'rgba(155, 231, 255, 0.2)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(140, 365);
+      ctx.lineTo(560, 365);
+      ctx.stroke();
+
+      // Lane labels
+      ctx.font = `700 13px ${CONFIG.font}`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillStyle = laneA.color;
+      ctx.fillText(laneA.label, 148, 206);
+      ctx.fillStyle = laneB.color;
+      ctx.fillText(laneB.label, 148, 376);
+    }
+
+    _renderLaneIndicators(ctx) {
+      const c = CONFIG.colors;
+
+      for (const lane of this.laneGroups) {
+        const latch = this.latches[lane.latchIndex];
+        const yBase = lane.id === 0 ? 218 : 388;
+        const x = 560; // right side of lane
+        const w = 140;
+        const h = 42;
+
+        ctx.fillStyle = 'rgba(8, 20, 34, 0.9)';
+        ctx.fillRect(x, yBase, w, h);
+        ctx.strokeStyle = latch.activated ? c.matchGreen : lane.color;
+        ctx.lineWidth = latch.activated ? 2.5 : 1.5;
+        ctx.strokeRect(x, yBase, w, h);
+
+        // Lane label
+        ctx.font = `700 10px ${CONFIG.font}`;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+        ctx.fillStyle = latch.activated ? c.matchGreen : lane.color;
+        ctx.fillText(`${lane.label} — ${latch.activated ? 'LOCKED' : 'TARGET ' + lane.targetTemp + '°'}`, x + 8, yBase + 5);
+
+        // Compute average temp of lane strips
+        let sumTemp = 0;
+        for (const st of lane.strips) sumTemp += HeatCalc.heatToTemp(st.heat);
+        const avgTemp = Math.round(sumTemp / lane.strips.length);
+
+        const diff = Math.abs(avgTemp - lane.targetTemp);
+        const matched = lane.strips.every(st => st.isExactMatch());
+
+        ctx.font = `700 15px ${CONFIG.font}`;
+        ctx.fillStyle = matched ? c.matchGreen : c.frost;
+        ctx.fillText(`${avgTemp}°`, x + 8, yBase + 19);
+
+        ctx.font = `500 10px ${CONFIG.font}`;
+        ctx.fillStyle = matched ? c.matchGreen : 'rgba(230, 245, 251, 0.6)';
+        ctx.fillText(matched ? '✓ EXACT' : `Δ ${diff}°`, x + 60, yBase + 24);
+
+        // Mini progress bar for average
+        const barX = x + 8;
+        const barY = yBase + 36;
+        const barW = w - 16;
+        const barH = 3;
+        ctx.fillStyle = 'rgba(5, 13, 22, 0.8)';
+        ctx.fillRect(barX, barY, barW, barH);
+
+        const avgHeat = lane.strips.reduce((acc, st) => acc + st.heat, 0) / lane.strips.length;
+        const frac = (avgHeat + 1) / 2;
+        ctx.fillStyle = matched ? c.matchGreen : lane.color;
+        ctx.fillRect(barX, barY, barW * frac, barH);
+
+        const targetFrac = (HeatCalc.tempToHeat(lane.targetTemp) + 1) / 2;
+        ctx.strokeStyle = c.targetMarker;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(barX + barW * targetFrac, barY - 2);
+        ctx.lineTo(barX + barW * targetFrac, barY + barH + 2);
+        ctx.stroke();
+      }
+    }
+
+    _renderLatch(ctx, latch) {
+      const c = CONFIG.colors;
+      const p = latch.position;
+      const pulse = 0.5 + 0.5 * Math.sin(game.clock * 4);
+      const lane = this.laneGroups[latch.laneId];
+
+      ctx.fillStyle = latch.activated ? 'rgba(74, 222, 128, 0.3)' : 'rgba(8, 20, 34, 0.9)';
+      ctx.fillRect(p.x - 26, p.y - 26, 52, 52);
+
+      ctx.strokeStyle = latch.activated ? c.matchGreen : lane.color;
+      ctx.lineWidth = latch.activated ? 3 : 2;
+      ctx.strokeRect(p.x - 26, p.y - 26, 52, 52);
+
+      if (!latch.activated) {
+        ctx.save();
+        ctx.strokeStyle = `rgba(251, 191, 36, ${0.35 + pulse * 0.35})`;
+        ctx.lineWidth = 2;
+        ctx.setLineDash([6, 4]);
+        ctx.lineDashOffset = -game.clock * 20;
+        ctx.strokeRect(p.x - 34, p.y - 34, 68, 68);
+        ctx.setLineDash([]);
+        ctx.restore();
+      }
+
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 13, 0, Math.PI * 2);
+      ctx.fillStyle = latch.activated ? c.matchGreen : 'rgba(155, 231, 255, 0.2)';
+      ctx.fill();
+      ctx.strokeStyle = latch.activated ? c.matchGreenGlow : lane.color;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      if (latch.activated) {
+        ctx.strokeStyle = '#0a1a12';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(p.x - 6, p.y);
+        ctx.lineTo(p.x - 1, p.y + 5);
+        ctx.lineTo(p.x + 7, p.y - 5);
+        ctx.stroke();
+      } else {
+        ctx.save();
+        ctx.globalAlpha = 0.7 + pulse * 0.3;
+        ctx.font = `700 11px ${CONFIG.font}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'bottom';
+        ctx.fillStyle = c.targetMarker;
+        ctx.fillText(`TARGET ${latch.targetTemp}°`, p.x, p.y - 34);
+        ctx.restore();
+      }
+
+      ctx.font = `600 10px ${CONFIG.font}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      ctx.fillStyle = latch.activated ? c.matchGreen : 'rgba(155, 231, 255, 0.7)';
+      ctx.fillText(latch.activated ? 'LATCHED' : 'LATCH', p.x, p.y + 30);
+    }
+
+    _renderSelectedInfo(ctx, strip) {
+      const c = CONFIG.colors;
+      const panelW = 220;
+      const panelH = 80;
+      const panelX = 900;
+      const panelY = 160;
+
+      ctx.fillStyle = 'rgba(8, 20, 34, 0.85)';
+      ctx.fillRect(panelX, panelY, panelW, panelH);
+      ctx.strokeStyle = strip.isExactMatch() ? c.matchGreen : c.stripSelected;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(panelX, panelY, panelW, panelH);
+
+      ctx.font = `600 12px ${CONFIG.font}`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillStyle = strip.isExactMatch() ? c.matchGreen : c.stripSelected;
+      ctx.fillText(`Strip #${strip.id + 1} — ${strip.latched ? 'LATCHED' : 'Selected'}`, panelX + 10, panelY + 8);
+
+      const curT = HeatCalc.heatToTemp(strip.heat);
+      const tgtT = HeatCalc.heatToTemp(strip.targetHeat);
+      ctx.font = `700 16px ${CONFIG.font}`;
+      ctx.fillStyle = strip.isExactMatch() ? c.matchGreen : c.frost;
+      ctx.fillText(`Now: ${curT}°`, panelX + 10, panelY + 28);
+
+      ctx.font = `600 12px ${CONFIG.font}`;
+      ctx.fillStyle = strip.isExactMatch() ? c.matchGreen : c.targetMarker;
+      ctx.fillText(`Target: ${tgtT}°`, panelX + 110, panelY + 30);
+
+      ctx.font = `500 10px ${CONFIG.font}`;
+      ctx.fillStyle = 'rgba(230, 245, 251, 0.6)';
+      ctx.fillText(`Step ${strip.getStep()} / ${strip.getTargetStep()}`, panelX + 10, panelY + 58);
+    }
+
+    _renderMatchFeedback(ctx) {
+      const fb = game.session.matchFeedback;
+      const c = CONFIG.colors;
+      const alpha = clamp(fb.timer / 0.8, 0, 1);
+      const isSuccess = fb.type === 'success';
+
+      const bannerW = 440;
+      const bannerH = 60;
+      const bannerX = (CONFIG.world.width - bannerW) / 2;
+      const bannerY = 240;
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+
+      ctx.fillStyle = isSuccess ? 'rgba(74, 222, 128, 0.25)' : 'rgba(255, 106, 87, 0.25)';
+      ctx.fillRect(bannerX, bannerY, bannerW, bannerH);
+
+      ctx.strokeStyle = isSuccess ? c.matchGreen : c.mismatchRed;
+      ctx.lineWidth = 3;
+      ctx.strokeRect(bannerX, bannerY, bannerW, bannerH);
+
+      ctx.font = `700 22px ${CONFIG.font}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = isSuccess ? c.matchGreen : c.mismatchRed;
+      ctx.fillText(
+        isSuccess ? '✓ LATCH ACTIVATED' : '✗ TEMPERATURE MISMATCH',
+        CONFIG.world.width / 2,
+        bannerY + bannerH / 2
+      );
+
+      ctx.restore();
+    }
+
+    _renderLatchBeam(ctx, anim) {
+      const c = CONFIG.colors;
+      const t = 1 - (anim.timer / CONFIG.latchAnim.travelTime);
+      const from = anim.from;
+      const to = anim.to;
+      const px = lerp(from.x, to.x, t);
+      const py = lerp(from.y, to.y, t);
+
+      ctx.save();
+      ctx.strokeStyle = `rgba(74, 222, 128, ${0.8 * (1 - t)})`;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(from.x, from.y);
+      ctx.lineTo(px, py);
+      ctx.stroke();
+
+      ctx.fillStyle = c.matchGreen;
+      ctx.shadowColor = c.matchGreenGlow;
+      ctx.shadowBlur = 20;
+      ctx.beginPath();
+      ctx.arc(px, py, 8 + (1 - t) * 8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    _renderCompletionAnim(ctx, anim) {
+      for (const p of anim.particles) {
+        if (p.life <= 0) continue;
+        const alpha = clamp(p.life / p.maxLife, 0, 1);
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = p.color;
+        ctx.shadowColor = p.color;
+        ctx.shadowBlur = 10;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    _renderLatchCounter(ctx) {
+      const c = CONFIG.colors;
+      const total = this.latches.length;
+      const done = this.latches.filter(l => l.activated).length;
+
+      const x = 20;
+      const y = 20;
+      const w = 220;
+      const h = 50;
+
+      ctx.fillStyle = 'rgba(8, 20, 34, 0.85)';
+      ctx.fillRect(x, y, w, h);
+      ctx.strokeStyle = done === total ? c.matchGreen : 'rgba(155, 231, 255, 0.5)';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(x, y, w, h);
+
+      ctx.font = `600 12px ${CONFIG.font}`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillStyle = 'rgba(230, 245, 251, 0.7)';
+      ctx.fillText('LATCHES ACTIVATED', x + 10, y + 8);
+
+      ctx.font = `700 20px ${CONFIG.font}`;
+      ctx.fillStyle = done === total ? c.matchGreen : c.frost;
+      ctx.fillText(`${done} / ${total}`, x + 10, y + 24);
+
+      // Per-lane pips
+      for (let i = 0; i < this.latches.length; i++) {
+        const latch = this.latches[i];
+        const lane = this.laneGroups[latch.laneId];
+        const px = x + w - 46 + i * 20;
+        const py = y + 30;
+        ctx.beginPath();
+        ctx.arc(px, py, 6, 0, Math.PI * 2);
+        ctx.fillStyle = latch.activated ? c.matchGreen : 'rgba(63, 168, 201, 0.25)';
+        ctx.fill();
+        ctx.strokeStyle = latch.activated ? c.matchGreenGlow : lane.color;
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
+    }
+
+    _renderMovePanel(ctx) {
+      const c = CONFIG.colors;
+      const session = game.session;
+      const moves = session.movesRemaining;
+      const max = session.movesMax;
+      const warn = moves <= CONFIG.moves.warningThreshold && moves > 0;
+      const critical = moves <= 0;
+
+      const x = CONFIG.world.width - 240;
+      const y = 20;
+      const w = 220;
+      const h = 76;
+
+      ctx.fillStyle = 'rgba(8, 20, 34, 0.85)';
+      ctx.fillRect(x, y, w, h);
+
+      let borderColor = 'rgba(155, 231, 255, 0.5)';
+      if (critical) borderColor = c.moveCritical;
+      else if (warn) borderColor = c.moveWarning;
+      else if (session.moveRefundFlash > 0) borderColor = c.moveRefund;
+
+      ctx.strokeStyle = borderColor;
+      ctx.lineWidth = session.movePulse > 0 ? 3 : 2;
+      ctx.strokeRect(x, y, w, h);
+
+      if (session.movePulse > 0) {
+        ctx.save();
+        ctx.globalAlpha = session.movePulse * 0.35;
+        ctx.fillStyle = c.moveConsume;
+        ctx.fillRect(x, y, w, h);
+        ctx.restore();
+      }
+
+      if (session.moveRefundFlash > 0) {
+        ctx.save();
+        ctx.globalAlpha = session.moveRefundFlash * 0.35;
+        ctx.fillStyle = c.moveRefund;
+        ctx.fillRect(x, y, w, h);
+        ctx.restore();
+      }
+
+      ctx.font = `600 11px ${CONFIG.font}`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillStyle = 'rgba(230, 245, 251, 0.7)';
+      ctx.fillText('MOVES REMAINING', x + 10, y + 8);
+
+      ctx.font = `700 26px ${CONFIG.font}`;
+      const countColor = critical ? c.moveCritical
+        : warn ? c.moveWarning
+        : session.moveRefundFlash > 0 ? c.moveRefund
+        : c.frost;
+      ctx.fillStyle = countColor;
+      ctx.fillText(`${moves}`, x + 10, y + 24);
+
+      ctx.font = `500 13px ${CONFIG.font}`;
+      ctx.fillStyle = 'rgba(230, 245, 251, 0.55)';
+      ctx.fillText(`/ ${max}`, x + 10 + (moves >= 10 ? 34 : 22), y + 34);
+
+      const pipX = x + 80;
+      const pipY = y + 30;
+      const pipW = 6;
+      const pipH = 16;
+      const pipGap = 2;
+      for (let i = 0; i < max; i++) {
+        const filled = i < moves;
+        const px = pipX + i * (pipW + pipGap);
+        if (px + pipW > x + w - 8) break;
+        ctx.fillStyle = filled
+          ? (warn ? c.moveWarning : critical ? c.moveCritical : c.moveNormal)
+          : 'rgba(63, 168, 201, 0.2)';
+        ctx.fillRect(px, pipY, pipW, pipH);
+      }
+
+      if (warn && !critical) {
+        const blink = 0.5 + 0.5 * Math.sin(game.clock * 6);
+        ctx.font = `600 10px ${CONFIG.font}`;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'bottom';
+        ctx.fillStyle = `rgba(251, 191, 36, ${0.6 + blink * 0.4})`;
+        ctx.fillText('⚠ LOW MOVES', x + 10, y + h - 6);
+      }
+
+      if (critical) {
+        ctx.font = `700 10px ${CONFIG.font}`;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'bottom';
+        ctx.fillStyle = c.moveCritical;
+        ctx.fillText('✗ NO MOVES LEFT', x + 10, y + h - 6);
+      }
+
+      if (session.moveRefundFlash > 0) {
+        const alpha = clamp(session.moveRefundFlash, 0, 1);
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.font = `700 14px ${CONFIG.font}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = c.moveRefund;
+        ctx.fillText('+1 MOVE REFUNDED', x + w / 2, y - 14);
+        ctx.restore();
+      }
+    }
+  }
+
+  // ========================================================================
+  // LATCH ACTIVATION (shared logic)
+  // ========================================================================
+
   function tryActivateLatch() {
     const level = LevelManager.current;
     if (!level || !level.latches) return;
@@ -2311,6 +3026,73 @@
     if (selectedIdx < 0 || selectedIdx >= level.strips.length) return;
 
     const strip = level.strips[selectedIdx];
+
+    // Level 2: each latch needs ALL strips in its lane to match exactly
+    if (level instanceof DualValveChamber) {
+      // Find which lane the selected strip belongs to
+      let lane = null;
+      for (const lg of level.laneGroups) {
+        if (lg.strips.includes(strip)) { lane = lg; break; }
+      }
+      if (!lane) return;
+
+      const latch = level.latches[lane.latchIndex];
+      if (!latch || latch.activated) return;
+
+      // Check all strips in this lane are exact matches
+      const allMatch = lane.strips.every(st => st.isExactMatch());
+      if (allMatch) {
+        latch.activated = true;
+        for (const st of lane.strips) {
+          st.latched = true;
+          st.setMatchFeedback('success');
+        }
+        session.matchCount++;
+
+        const didRefund = session.movesRemaining < session.movesMax;
+        if (didRefund) {
+          session.movesRemaining = Math.min(session.movesMax, session.movesRemaining + CONFIG.moves.refundOnExact);
+          session.moveRefundFlash = 1;
+          session.refundPopup = {
+            x: CONFIG.world.width - 130,
+            y: 110,
+            timer: 1.0,
+          };
+          session.refundExplained = true;
+        }
+        session.matchFeedback = { type: 'success', timer: 1.2 };
+
+        const doorPos = { x: CONFIG.door.x, y: CONFIG.door.y };
+        session.latchAnim = {
+          timer: CONFIG.latchAnim.travelTime,
+          from: { x: latch.position.x, y: latch.position.y },
+          to: doorPos,
+        };
+
+        const allDone = level.latches.every(l => l.activated);
+        if (allDone) {
+          session.matchFeedback = { type: 'success', timer: 2.0 };
+          session.levelComplete = true;
+
+          session.completionAnim = {
+            timer: 2.0,
+            particles: createCompletionParticles(),
+          };
+
+          setTimeout(() => {
+            if (game.state === GameState.PLAYING) {
+              setState(GameState.LEVEL_COMPLETE);
+            }
+          }, 1400);
+        }
+      } else {
+        for (const st of lane.strips) st.setMatchFeedback('fail');
+        session.matchFeedback = { type: 'fail', timer: 0.8 };
+      }
+      return;
+    }
+
+    // Level 1 logic (original)
     let latch = null;
     for (const l of level.latches) {
       if (l.strip === strip) { latch = l; break; }
@@ -2393,7 +3175,11 @@
     return particles;
   }
 
-  const LevelRegistry = [FrozenInitiation];
+  // ========================================================================
+  // LEVEL REGISTRY & MANAGER
+  // ========================================================================
+
+  const LevelRegistry = [FrozenInitiation, DualValveChamber];
 
   const LevelManager = {
     current: null,
@@ -2544,6 +3330,30 @@
     else if (playing && document.activeElement && document.activeElement !== document.body) {
       document.activeElement.blur();
     }
+
+    // Phase 8: update level complete text
+    if (complete) {
+      const idx = LevelManager.index;
+      const nextIdx = idx + 1;
+      const hasNext = nextIdx < LevelRegistry.length;
+      if (dom.levelCompleteTitle) {
+        dom.levelCompleteTitle.textContent = `Level ${idx + 1} Complete`;
+      }
+      if (dom.levelCompleteStats) {
+        dom.levelCompleteStats.textContent = hasNext
+          ? 'Chamber stabilized. Both valve lanes are locked. The coolant valve is back online.'
+          : 'All chambers stabilized. The cryogenic vault is fully operational.';
+      }
+      if (dom.btnCompleteNext) {
+        if (hasNext) {
+          const nextMeta = LevelRegistry[nextIdx].meta;
+          dom.btnCompleteNext.textContent = `Continue to Level ${nextMeta.id}: ${nextMeta.label}`;
+          dom.btnCompleteNext.hidden = false;
+        } else {
+          dom.btnCompleteNext.hidden = true;
+        }
+      }
+    }
   }
 
   function startGame() {
@@ -2554,13 +3364,24 @@
   }
 
   function restartGame() {
-    startGame();
+    const idx = LevelManager.index >= 0 ? LevelManager.index : 0;
+    game.session = createSession();
+    LevelManager.load(idx);
+    Input.clearHeld();
+    setState(GameState.PLAYING);
   }
 
   function nextLevel() {
-    // Phase 7: Level 2 not yet implemented — replay Level 1.
-    // When Level 2 is added: LevelManager.load(1); setState(GameState.PLAYING);
-    startGame();
+    const nextIdx = LevelManager.index + 1;
+    if (nextIdx < LevelRegistry.length) {
+      game.session = createSession();
+      LevelManager.load(nextIdx);
+      Input.clearHeld();
+      setState(GameState.PLAYING);
+    } else {
+      // No more levels — return to title
+      goToTitle();
+    }
   }
 
   function pauseGame() {
