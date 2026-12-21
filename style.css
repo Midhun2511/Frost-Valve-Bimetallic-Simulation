@@ -1,4 +1,4 @@
-/* Frost Valve: Bimetallic Simulation, Phase 1 styles */
+/* Frost Valve: Bimetallic Simulation, Phase 7 styles */
 
 :root {
   --abyss: #050d16;
@@ -55,7 +55,6 @@ body {
   padding: max(2rem, env(safe-area-inset-top)) max(2rem, 7vw) max(2rem, env(safe-area-inset-bottom));
 }
 
-/* Title scrim keeps the text readable and leaves the vault door visible on the right. */
 #title-screen {
   background: linear-gradient(90deg, rgba(5, 13, 22, 0.94) 0%, rgba(5, 13, 22, 0.7) 42%, rgba(5, 13, 22, 0) 72%);
 }
@@ -80,7 +79,6 @@ body {
   text-shadow: 0 0 28px rgba(155, 231, 255, 0.35);
 }
 
-/* Two stacked metals: the visual shorthand for a bimetallic strip. */
 .bimetal-bar {
   display: flex;
   flex-direction: column;
@@ -258,7 +256,7 @@ body {
   gap: 0.6rem;
 }
 
-/* ---------- Pause panel ---------- */
+/* ---------- Panels ---------- */
 
 .panel {
   padding: 2rem 2.4rem 2.4rem;
@@ -283,6 +281,68 @@ body {
   background: var(--abyss);
 }
 
+/* ---------- Game over panel ---------- */
+
+.panel-danger {
+  border-color: rgba(255, 106, 87, 0.6);
+  background: rgba(26, 12, 14, 0.94);
+}
+
+.panel-danger .panel-title {
+  color: var(--alarm);
+}
+
+.panel-text {
+  margin: 0 0 1.6rem;
+  max-width: 22rem;
+  font-family: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  font-size: 0.95rem;
+  line-height: 1.5;
+  color: rgba(230, 245, 251, 0.78);
+}
+
+/* ---------- Phase 6/7: Level complete panel ---------- */
+
+.panel-success {
+  border-color: rgba(74, 222, 128, 0.65);
+  background: rgba(10, 24, 18, 0.94);
+  box-shadow: 0 0 40px rgba(74, 222, 128, 0.15);
+  animation: phase7-pop 0.5s cubic-bezier(0.2, 1.4, 0.4, 1);
+}
+
+.panel-success .panel-title {
+  color: #4ade80;
+  text-shadow: 0 0 18px rgba(74, 222, 128, 0.45);
+}
+
+.panel-success .panel-text {
+  color: rgba(230, 245, 251, 0.8);
+}
+
+@keyframes phase7-pop {
+  0% { transform: scale(0.85); opacity: 0; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+#btn-complete-next {
+  position: relative;
+  overflow: hidden;
+}
+
+#btn-complete-next::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(120deg, transparent 30%, rgba(255, 255, 255, 0.35) 50%, transparent 70%);
+  transform: translateX(-100%);
+  animation: phase7-shine 2.2s ease-in-out infinite;
+}
+
+@keyframes phase7-shine {
+  0%, 60% { transform: translateX(-100%); }
+  100% { transform: translateX(100%); }
+}
+
 /* ---------- Small screens ---------- */
 
 @media (max-width: 700px) {
@@ -304,39 +364,8 @@ body {
   .btn {
     transition: none;
   }
-}
-/* ---------- Phase 5: Game over panel ---------- */
-
-.panel-danger {
-  border-color: rgba(255, 106, 87, 0.6);
-  background: rgba(26, 12, 14, 0.94);
-}
-
-.panel-danger .panel-title {
-  color: var(--alarm);
-}
-
-.panel-text {
-  margin: 0 0 1.6rem;
-  max-width: 22rem;
-  font-family: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
-  font-size: 0.95rem;
-  line-height: 1.5;
-  color: rgba(230, 245, 251, 0.78);
-}
-/* ---------- Phase 6: Level complete panel ---------- */
-
-.panel-success {
-  border-color: rgba(74, 222, 128, 0.65);
-  background: rgba(10, 24, 18, 0.94);
-  box-shadow: 0 0 40px rgba(74, 222, 128, 0.15);
-}
-
-.panel-success .panel-title {
-  color: #4ade80;
-  text-shadow: 0 0 18px rgba(74, 222, 128, 0.45);
-}
-
-.panel-success .panel-text {
-  color: rgba(230, 245, 251, 0.8);
+  .panel-success,
+  #btn-complete-next::after {
+    animation: none;
+  }
 }

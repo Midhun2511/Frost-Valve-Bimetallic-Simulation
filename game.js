@@ -1,15 +1,15 @@
 /* ==========================================================================
    Frost Valve: Bimetallic Simulation
-   Phase 6: Level 1 – Frozen Initiation
+   Phase 7: Level 1 – Tutorial and Feedback
 
    File map
      1. CONFIG & constants
      2. Game state (custom state variables)
      3. Input (keyboard + mouse)
      4. Renderer (responsive canvas, world <-> screen)
-     5. Drawing helpers (BimetalStrip)
+     5. Drawing helpers (BimetalStrip + HeatCalc + TutorialSystem)
      6. Environment (cryogenic vault backdrop)
-     7. Levels (base class, registry, manager)
+     7. Levels (base class, registry, manager, FrozenInitiation)
      8. Scenes & HUD
      9. Game flow (start / restart / pause / menu)
     10. Main loop & boot
@@ -39,7 +39,6 @@
       selectRadius: 60,
       hoverRadius: 70,
     },
-    // Phase 6: temperature scale — 0..100 intuitive scale
     tempScale: {
       min: 0,
       max: 100,
@@ -92,7 +91,6 @@
       moveCritical: '#ff6a57',
       moveRefund: '#4ade80',
       moveConsume: '#ff6a57',
-      // Phase 6 additions
       tutorialBg: 'rgba(8, 20, 34, 0.9)',
       tutorialBorder: 'rgba(155, 231, 255, 0.6)',
       tutorialAccent: '#9be7ff',
@@ -100,6 +98,19 @@
       completeGreenGlow: '#86efac',
     },
     font: '"Bahnschrift","DIN Alternate","Arial Narrow","Helvetica Neue",Arial,sans-serif',
+    // Phase 7 additions
+    tutorial: {
+      pulseSpeed: 3.5,
+      arrowBob: 6,
+      hintFadeIn: 0.4,
+      hintFadeOut: 0.3,
+    },
+    latchAnim: {
+      travelTime: 0.6,
+      doorOpenDelay: 0.35,
+      doorOpenTime: 0.8,
+      confettiCount: 28,
+    },
   });
 
   const reducedMotion = window.matchMedia
@@ -138,8 +149,20 @@
       pendingGameOver: false,
       gameOverReason: null,
       levelComplete: false,
-      tutorialStep: 0,        // Phase 6: tutorial progression
+      tutorialStep: 0,
       tutorialComplete: false,
+      // Phase 7 additions
+      tutorialDismissed: false,
+      tutorialHintTimer: 0,
+      firstSelectionDone: false,
+      bendExplained: false,
+      matchExplained: false,
+      refundExplained: false,
+      refundPopup: null,
+      latchAnim: null,
+      doorOpenProgress: 0,
+      completionAnim: null,
+      activeHint: null,
     };
   }
 
@@ -340,39 +363,258 @@
   const lerp = (a, b, t) => a + (b - a) * t;
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
-  // Phase 6: Heat calculation — 0..100 scale
   const HeatCalc = {
-    /** Convert a discrete step (0..increments-1) to normalized heat (-1..+1). */
     stepToHeat(step) {
       return (step / (CONFIG.heat.increments - 1)) * 2 - 1;
     },
-
-    /** Convert normalized heat (-1..+1) to nearest discrete step. */
     heatToStep(heat) {
       const norm = (clamp(heat, -1, 1) + 1) / 2;
       return Math.round(norm * (CONFIG.heat.increments - 1));
     },
-
-    /** Check exact match. */
     isExactMatch(heatA, heatB) {
       return Math.abs(heatA - heatB) <= CONFIG.heat.tolerance;
     },
-
-    /** Convert normalized heat to 0..100 temperature scale. */
     heatToTemp(heat) {
       const { min, max } = CONFIG.tempScale;
       return Math.round(lerp(min, max, (clamp(heat, -1, 1) + 1) / 2));
     },
-
-    /** Convert 0..100 temperature to normalized heat. */
     tempToHeat(temp) {
       const { min, max } = CONFIG.tempScale;
       return clamp(((temp - min) / (max - min)) * 2 - 1, -1, 1);
     },
-
-    /** Format heat as temperature string. */
     formatTemp(heat) {
       return `${this.heatToTemp(heat)}°`;
+    },
+  };
+
+  /* ------------------------------------------------------------------------
+     Phase 7: Tutorial system — non-blocking guidance
+     ------------------------------------------------------------------------ */
+
+  const TutorialSystem = {
+    getActiveHint(level) {
+      const s = game.session;
+      if (s.tutorialComplete || s.tutorialDismissed) return null;
+      if (!level || !level.strips) return null;
+
+      if (s.tutorialStep === 0) {
+        return {
+          id: 'select',
+          title: 'STEP 1 — SELECT A STRIP',
+          body: 'Click the glowing thermal strip on the left to select it.',
+          anchor: 'strip',
+        };
+      }
+      if (s.tutorialStep === 1) {
+        return {
+          id: 'bend',
+          title: 'STEP 2 — BEND TO CHANGE HEAT',
+          body: 'Hold A (left) or D (right) to bend the strip. Bending warms or cools it.',
+          anchor: 'strip',
+        };
+      }
+      if (s.tutorialStep === 2) {
+        return {
+          id: 'match',
+          title: 'STEP 3 — MATCH THE TARGET',
+          body: 'Line up the "Now" bar with the yellow target marker for an exact match.',
+          anchor: 'strip',
+        };
+      }
+      if (s.tutorialStep === 3) {
+        return {
+          id: 'latch',
+          title: 'STEP 4 — ACTIVATE THE LATCH',
+          body: 'Press E or Space to activate the latch. Exact matches refund 1 move!',
+          anchor: 'latch',
+        };
+      }
+      return null;
+    },
+
+    renderStripHighlight(ctx, strip) {
+      const s = game.session;
+      if (s.tutorialComplete || s.tutorialDismissed) return;
+      if (s.tutorialStep !== 0 || strip.selected) return;
+
+      const c = CONFIG.colors;
+      const t = game.clock;
+      const pulse = 0.5 + 0.5 * Math.sin(t * CONFIG.tutorial.pulseSpeed);
+      const bob = Math.sin(t * CONFIG.tutorial.pulseSpeed) * CONFIG.tutorial.arrowBob;
+
+      const cx = strip.x + strip.length / 2;
+      const cy = strip.y;
+      const r = Math.max(strip.length / 2 + 28, 60) + pulse * 8;
+
+      ctx.save();
+      ctx.strokeStyle = `rgba(251, 191, 36, ${0.35 + pulse * 0.45})`;
+      ctx.lineWidth = 3;
+      ctx.setLineDash([10, 8]);
+      ctx.lineDashOffset = -t * 30;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, r, strip.thickness + 26 + pulse * 4, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.fillStyle = `rgba(251, 191, 36, ${0.7 + pulse * 0.3})`;
+      const ax = cx;
+      const ay = cy - strip.thickness - 40 + bob;
+      ctx.beginPath();
+      ctx.moveTo(ax, ay + 18);
+      ctx.lineTo(ax - 10, ay);
+      ctx.lineTo(ax + 10, ay);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.font = `700 13px ${CONFIG.font}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.fillStyle = c.targetMarker;
+      ctx.fillText('CLICK HERE', ax, ay - 6);
+      ctx.restore();
+    },
+
+    renderHintPanel(ctx, level) {
+      const hint = this.getActiveHint(level);
+      const s = game.session;
+      if (!hint) return;
+
+      const c = CONFIG.colors;
+      const panelW = 320;
+      const panelH = 74;
+      const panelX = 20;
+      const panelY = 320;
+      const pulse = 0.5 + 0.5 * Math.sin(game.clock * 4);
+
+      s.tutorialHintTimer += 1 / 60;
+      const fade = Math.min(1, s.tutorialHintTimer / CONFIG.tutorial.hintFadeIn);
+
+      ctx.save();
+      ctx.globalAlpha = fade;
+
+      ctx.fillStyle = 'rgba(8, 20, 34, 0.94)';
+      ctx.fillRect(panelX, panelY, panelW, panelH);
+
+      ctx.strokeStyle = `rgba(251, 191, 36, ${0.6 + pulse * 0.3})`;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(panelX, panelY, panelW, panelH);
+
+      ctx.fillStyle = c.targetMarker;
+      ctx.fillRect(panelX, panelY, 4, panelH);
+
+      ctx.font = `700 12px ${CONFIG.font}`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillStyle = c.targetMarker;
+      ctx.fillText(hint.title, panelX + 14, panelY + 10);
+
+      ctx.font = `500 12px ${CONFIG.font}`;
+      ctx.fillStyle = c.frost;
+      this._wrapText(ctx, hint.body, panelX + 14, panelY + 30, panelW - 28, 16);
+
+      ctx.restore();
+    },
+
+    renderBendCallout(ctx, strip) {
+      const s = game.session;
+      if (s.tutorialComplete || s.tutorialDismissed) return;
+      if (s.bendExplained) return;
+      if (!strip.selected) return;
+
+      const c = CONFIG.colors;
+      const t = game.clock;
+      const pulse = 0.5 + 0.5 * Math.sin(t * 5);
+
+      const x = strip.x - 150;
+      const y = strip.y - 10;
+      const w = 130;
+      const h = 56;
+
+      ctx.save();
+      ctx.globalAlpha = 0.9 + pulse * 0.1;
+
+      ctx.fillStyle = 'rgba(8, 20, 34, 0.92)';
+      ctx.fillRect(x, y, w, h);
+      ctx.strokeStyle = `rgba(155, 231, 255, ${0.5 + pulse * 0.3})`;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(x, y, w, h);
+
+      ctx.font = `700 10px ${CONFIG.font}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      ctx.fillStyle = c.ice;
+      ctx.fillText('BENDING = HEAT', x + w / 2, y + 8);
+
+      const arrowY = y + 32;
+      const leftAlpha = 0.5 + 0.5 * Math.sin(t * 6);
+      const rightAlpha = 0.5 + 0.5 * Math.sin(t * 6 + Math.PI);
+
+      ctx.font = `700 16px ${CONFIG.font}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+
+      ctx.fillStyle = `rgba(74, 184, 224, ${leftAlpha})`;
+      ctx.fillText('◀ A', x + 34, arrowY);
+
+      ctx.fillStyle = `rgba(212, 130, 74, ${rightAlpha})`;
+      ctx.fillText('D ▶', x + w - 34, arrowY);
+
+      ctx.restore();
+    },
+
+    renderMatchCallout(ctx, strip) {
+      const s = game.session;
+      if (s.tutorialComplete || s.tutorialDismissed) return;
+      if (s.matchExplained) return;
+      if (!strip.selected) return;
+      if (s.tutorialStep < 2) return;
+
+      const c = CONFIG.colors;
+      const temp = HeatCalc.heatToTemp(strip.heat);
+      const target = HeatCalc.heatToTemp(strip.targetHeat);
+      const diff = Math.abs(temp - target);
+
+      if (diff > 15) return;
+
+      const pulse = 0.5 + 0.5 * Math.sin(game.clock * 5);
+      const x = strip.x + strip.length / 2 - 90;
+      const y = strip.y + strip.thickness + 50;
+
+      ctx.save();
+      ctx.fillStyle = 'rgba(8, 20, 34, 0.94)';
+      ctx.fillRect(x, y, 180, 44);
+      ctx.strokeStyle = `rgba(74, 222, 128, ${0.5 + pulse * 0.4})`;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(x, y, 180, 44);
+
+      ctx.font = `700 10px ${CONFIG.font}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      ctx.fillStyle = c.matchGreen;
+      ctx.fillText('EXACT MATCH = +1 MOVE REFUND', x + 90, y + 8);
+
+      ctx.font = `500 10px ${CONFIG.font}`;
+      ctx.fillStyle = 'rgba(230, 245, 251, 0.75)';
+      ctx.fillText(`Δ ${diff}° — get to 0°`, x + 90, y + 24);
+
+      ctx.restore();
+    },
+
+    _wrapText(ctx, text, x, y, maxWidth, lineHeight) {
+      const words = text.split(' ');
+      let line = '';
+      let ly = y;
+      for (const word of words) {
+        const test = line + word + ' ';
+        if (ctx.measureText(test).width > maxWidth && line) {
+          ctx.fillText(line.trim(), x, ly);
+          line = word + ' ';
+          ly += lineHeight;
+        } else {
+          line = test;
+        }
+      }
+      if (line) ctx.fillText(line.trim(), x, ly);
     },
   };
 
@@ -400,7 +642,6 @@
       this.matchTimer = 0;
       this.latched = false;
 
-      // Phase 6: move consumption tracking
       this.lastBendStep = HeatCalc.heatToStep(initialHeat);
 
       this._cachedPoints = null;
@@ -1377,7 +1618,7 @@
   };
 
   /* ------------------------------------------------------------------------
-     7. LEVELS (Phase 6 - Level 1: Frozen Initiation)
+     7. LEVELS (Phase 7 - Level 1: Frozen Initiation)
      ------------------------------------------------------------------------ */
 
   class Level {
@@ -1390,27 +1631,18 @@
     destroy() {}
   }
 
-  /**
-   * Phase 6: Level 1 — Frozen Initiation
-   * Small tutorial room with two strips and one latch.
-   * Target temperature: 60 (on 0..100 scale).
-   * 12 starting moves.
-   */
   class FrozenInitiation extends Level {
     static meta = { id: 1, label: 'Frozen Initiation' };
 
     init() {
-      // Tutorial room: strips placed in a clean, readable layout.
-      // Strip A: main teaching strip near center-left
-      // Strip B: secondary strip below, for extra practice
       const stripA = new BimetalStrip({
         x: 300,
         y: 290,
         length: 260,
         thickness: 18,
         id: 0,
-        initialHeat: HeatCalc.tempToHeat(20),     // start at 20°
-        targetHeat: HeatCalc.tempToHeat(60),      // target 60°
+        initialHeat: HeatCalc.tempToHeat(20),
+        targetHeat: HeatCalc.tempToHeat(60),
       });
       stripA.setBend(HeatCalc.tempToHeat(20) * CONFIG.strip.bendMax);
 
@@ -1420,8 +1652,8 @@
         length: 220,
         thickness: 16,
         id: 1,
-        initialHeat: HeatCalc.tempToHeat(40),     // start at 40°
-        targetHeat: HeatCalc.tempToHeat(60),      // target 60°
+        initialHeat: HeatCalc.tempToHeat(40),
+        targetHeat: HeatCalc.tempToHeat(60),
       });
       stripB.setBend(HeatCalc.tempToHeat(40) * CONFIG.strip.bendMax);
 
@@ -1440,8 +1672,18 @@
       game.session.levelComplete = false;
       game.session.tutorialStep = 0;
       game.session.tutorialComplete = false;
+      // Phase 7
+      game.session.tutorialDismissed = false;
+      game.session.tutorialHintTimer = 0;
+      game.session.firstSelectionDone = false;
+      game.session.bendExplained = false;
+      game.session.matchExplained = false;
+      game.session.refundExplained = false;
+      game.session.refundPopup = null;
+      game.session.latchAnim = null;
+      game.session.doorOpenProgress = 0;
+      game.session.completionAnim = null;
 
-      // One circuit latch tied to Strip A (the main teaching strip)
       this.latches = [{
         id: 0,
         strip: stripA,
@@ -1456,7 +1698,6 @@
       const strips = this.strips;
       const session = game.session;
 
-      // Timers and pulses
       if (session.moveConsumeTimer > 0) session.moveConsumeTimer -= dt;
       if (session.movePulse > 0) session.movePulse = Math.max(0, session.movePulse - dt * 3);
       if (session.moveRefundFlash > 0) session.moveRefundFlash = Math.max(0, session.moveRefundFlash - dt * 2.5);
@@ -1464,6 +1705,37 @@
       if (session.matchFeedback) {
         session.matchFeedback.timer -= dt;
         if (session.matchFeedback.timer <= 0) session.matchFeedback = null;
+      }
+
+      // Phase 7: refund popup timer
+      if (session.refundPopup) {
+        session.refundPopup.timer -= dt;
+        session.refundPopup.y -= 30 * dt;
+        if (session.refundPopup.timer <= 0) session.refundPopup = null;
+      }
+
+      // Phase 7: latch animation timer
+      if (session.latchAnim) {
+        session.latchAnim.timer -= dt;
+        if (session.latchAnim.timer <= 0) session.latchAnim = null;
+      }
+
+      // Phase 7: door open progress
+      if (session.doorOpenProgress < 1 && this.latches.every(l => l.activated)) {
+        session.doorOpenProgress = Math.min(1, session.doorOpenProgress + dt / CONFIG.latchAnim.doorOpenTime);
+      }
+
+      // Phase 7: completion particles
+      if (session.completionAnim) {
+        const ca = session.completionAnim;
+        ca.timer -= dt;
+        for (const p of ca.particles) {
+          p.x += p.vx * dt;
+          p.y += p.vy * dt;
+          p.vy += 180 * dt;
+          p.life -= dt;
+        }
+        if (ca.timer <= 0) session.completionAnim = null;
       }
 
       // Mouse selection
@@ -1484,9 +1756,9 @@
         }
         session.selectedStrip = clickedStrip;
 
-        // Advance tutorial when a strip is selected
-        if (clickedStrip >= 0 && session.tutorialStep === 0) {
-          session.tutorialStep = 1;
+        if (clickedStrip >= 0) {
+          if (session.tutorialStep === 0) session.tutorialStep = 1;
+          session.firstSelectionDone = true;
         }
       }
 
@@ -1509,7 +1781,6 @@
         for (const strip of strips) strip.stopBending();
       }
 
-      // Update all strips
       for (const strip of strips) strip.update(dt, canBend);
 
       // Move consumption
@@ -1522,6 +1793,7 @@
           session.movePulse = 1;
 
           if (session.tutorialStep < 2) session.tutorialStep = 2;
+          session.bendExplained = true;
 
           if (session.movesRemaining <= 0) {
             const allLatchesDone = this.latches.every(l => l.activated);
@@ -1540,14 +1812,14 @@
         }
       }
 
-      // Hover state
+      // Hover
       const mx = Input.mouse.worldX;
       const my = Input.mouse.worldY;
       for (let i = 0; i < strips.length; i++) {
         strips[i].hovered = Input.mouse.inside && strips[i].hitTest(mx, my) && i !== selectedIdx;
       }
 
-      // Session temperature from selected strip or average
+      // Session temperature
       if (selectedIdx >= 0 && selectedIdx < strips.length) {
         session.temperature = strips[selectedIdx].heat;
       } else {
@@ -1556,14 +1828,17 @@
         session.temperature = sum / strips.length;
       }
 
-      // Tutorial progression: advance to the activation hint once exact match is reached
+      // Tutorial progression
       if (session.tutorialStep < 3 && selectedIdx >= 0 && selectedIdx < strips.length) {
         if (strips[selectedIdx].isExactMatch()) {
           session.tutorialStep = 3;
         }
       }
-
-      // Tutorial complete once the latch is activated
+      if (selectedIdx >= 0 && selectedIdx < strips.length) {
+        const strip = strips[selectedIdx];
+        const diff = Math.abs(HeatCalc.heatToTemp(strip.heat) - HeatCalc.heatToTemp(strip.targetHeat));
+        if (diff <= 15) session.matchExplained = true;
+      }
       if (this.latches[0].activated) {
         session.tutorialComplete = true;
       }
@@ -1571,8 +1846,14 @@
 
     render(ctx) {
       const session = game.session;
+      const c = CONFIG.colors;
 
-      // Latches first
+      // Phase 7: strip highlight (under strips)
+      if (this.strips[0]) {
+        TutorialSystem.renderStripHighlight(ctx, this.strips[0]);
+      }
+
+      // Latches
       for (const latch of this.latches) {
         this._renderLatch(ctx, latch);
       }
@@ -1582,8 +1863,18 @@
         strip.render(ctx);
       }
 
-      // Tutorial instructions panel (top-left, below HUD)
+      // Phase 7: context callouts
+      if (session.selectedStrip >= 0) {
+        const strip = this.strips[session.selectedStrip];
+        TutorialSystem.renderBendCallout(ctx, strip);
+        TutorialSystem.renderMatchCallout(ctx, strip);
+      }
+
+      // Existing tutorial panel
       this._renderTutorialPanel(ctx);
+
+      // Phase 7: active hint panel
+      TutorialSystem.renderHintPanel(ctx, this);
 
       // Selected strip info
       if (session.selectedStrip >= 0) {
@@ -1591,12 +1882,38 @@
         this._renderSelectedInfo(ctx, strip);
       }
 
-      // Match feedback banner
+      // Match feedback
       if (session.matchFeedback) {
         this._renderMatchFeedback(ctx);
       }
 
-      // Move panel (top-right)
+      // Phase 7: refund popup
+      if (session.refundPopup) {
+        const rp = session.refundPopup;
+        const alpha = clamp(rp.timer / 1.0, 0, 1);
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.font = `800 20px ${CONFIG.font}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = c.moveRefund;
+        ctx.shadowColor = c.matchGreenGlow;
+        ctx.shadowBlur = 16;
+        ctx.fillText('+1 MOVE', rp.x, rp.y);
+        ctx.restore();
+      }
+
+      // Phase 7: latch activation beam animation
+      if (session.latchAnim) {
+        this._renderLatchBeam(ctx, session.latchAnim);
+      }
+
+      // Phase 7: completion animation
+      if (session.completionAnim) {
+        this._renderCompletionAnim(ctx, session.completionAnim);
+      }
+
+      // Move panel
       this._renderMovePanel(ctx);
 
       // Latch counter
@@ -1605,7 +1922,7 @@
       // Mouse reticle
       const m = Input.mouse;
       if (m.inside) {
-        ctx.strokeStyle = m.down ? CONFIG.colors.copper : CONFIG.colors.ice;
+        ctx.strokeStyle = m.down ? c.copper : c.ice;
         ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.arc(m.worldX, m.worldY, 12, 0, Math.PI * 2);
@@ -1613,22 +1930,71 @@
       }
     }
 
+    _renderLatchBeam(ctx, anim) {
+      const c = CONFIG.colors;
+      const t = 1 - (anim.timer / CONFIG.latchAnim.travelTime);
+      const from = anim.from;
+      const to = anim.to;
+      const px = lerp(from.x, to.x, t);
+      const py = lerp(from.y, to.y, t);
+
+      ctx.save();
+      ctx.strokeStyle = `rgba(74, 222, 128, ${0.8 * (1 - t)})`;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(from.x, from.y);
+      ctx.lineTo(px, py);
+      ctx.stroke();
+
+      ctx.fillStyle = c.matchGreen;
+      ctx.shadowColor = c.matchGreenGlow;
+      ctx.shadowBlur = 20;
+      ctx.beginPath();
+      ctx.arc(px, py, 8 + (1 - t) * 8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    _renderCompletionAnim(ctx, anim) {
+      for (const p of anim.particles) {
+        if (p.life <= 0) continue;
+        const alpha = clamp(p.life / p.maxLife, 0, 1);
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = p.color;
+        ctx.shadowColor = p.color;
+        ctx.shadowBlur = 10;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
     _renderLatch(ctx, latch) {
       const c = CONFIG.colors;
       const p = latch.position;
-      const strip = latch.strip;
       const pulse = 0.5 + 0.5 * Math.sin(game.clock * 4);
 
-      // Latch housing
       ctx.fillStyle = latch.activated ? 'rgba(74, 222, 128, 0.3)' : 'rgba(8, 20, 34, 0.9)';
       ctx.fillRect(p.x - 24, p.y - 24, 48, 48);
 
-      // Latch border
       ctx.strokeStyle = latch.activated ? c.matchGreen : 'rgba(155, 231, 255, 0.5)';
       ctx.lineWidth = latch.activated ? 3 : 2;
       ctx.strokeRect(p.x - 24, p.y - 24, 48, 48);
 
-      // Latch icon (circle)
+      const s = game.session;
+      if (!latch.activated && s.tutorialStep === 3) {
+        ctx.save();
+        ctx.strokeStyle = `rgba(251, 191, 36, ${0.5 + pulse * 0.5})`;
+        ctx.lineWidth = 3;
+        ctx.setLineDash([6, 4]);
+        ctx.lineDashOffset = -game.clock * 20;
+        ctx.strokeRect(p.x - 32, p.y - 32, 64, 64);
+        ctx.setLineDash([]);
+        ctx.restore();
+      }
+
       ctx.beginPath();
       ctx.arc(p.x, p.y, 12, 0, Math.PI * 2);
       ctx.fillStyle = latch.activated ? c.matchGreen : 'rgba(155, 231, 255, 0.2)';
@@ -1637,7 +2003,16 @@
       ctx.lineWidth = 2;
       ctx.stroke();
 
-      // Target indicator above latch when not activated
+      if (latch.activated) {
+        ctx.strokeStyle = '#0a1a12';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(p.x - 6, p.y);
+        ctx.lineTo(p.x - 1, p.y + 5);
+        ctx.lineTo(p.x + 7, p.y - 5);
+        ctx.stroke();
+      }
+
       if (!latch.activated) {
         ctx.save();
         ctx.globalAlpha = 0.7 + pulse * 0.3;
@@ -1649,7 +2024,6 @@
         ctx.restore();
       }
 
-      // Latch label
       ctx.font = `600 10px ${CONFIG.font}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'top';
@@ -1657,7 +2031,6 @@
       ctx.fillText(latch.activated ? 'LATCHED' : 'LATCH', p.x, p.y + 26);
     }
 
-    /** Phase 6: Tutorial instructions panel — progressive hints. */
     _renderTutorialPanel(ctx) {
       const session = game.session;
       const c = CONFIG.colors;
@@ -1673,14 +2046,12 @@
       ctx.lineWidth = 2;
       ctx.strokeRect(panelX, panelY, panelW, panelH);
 
-      // Title
       ctx.font = `700 14px ${CONFIG.font}`;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'top';
       ctx.fillStyle = c.tutorialAccent;
       ctx.fillText('HOW TO PLAY', panelX + 12, panelY + 10);
 
-      // Steps
       const steps = [
         { step: 0, text: '1. Click a thermal strip to select it.' },
         { step: 1, text: '2. Press A or D to bend the strip.' },
@@ -1701,7 +2072,6 @@
 
         ctx.fillText(s.text, panelX + 12, startY + i * 22);
 
-        // Checkmark for completed steps
         if (completed) {
           ctx.fillStyle = c.completeGreen;
           ctx.font = `700 12px ${CONFIG.font}`;
@@ -1716,7 +2086,6 @@
         }
       }
 
-      // Footer: moves hint
       ctx.font = `500 10px ${CONFIG.font}`;
       ctx.fillStyle = 'rgba(230, 245, 251, 0.55)';
       ctx.fillText('Each bend step costs 1 move. Exact match refunds 1.', panelX + 12, panelY + panelH - 16);
@@ -1933,7 +2302,6 @@
     }
   }
 
-  /** Phase 6: Try to activate the latch for the selected strip. */
   function tryActivateLatch() {
     const level = LevelManager.current;
     if (!level || !level.latches) return;
@@ -1942,7 +2310,6 @@
     const selectedIdx = session.selectedStrip;
     if (selectedIdx < 0 || selectedIdx >= level.strips.length) return;
 
-    // Find the latch associated with the selected strip
     const strip = level.strips[selectedIdx];
     let latch = null;
     for (const l of level.latches) {
@@ -1956,19 +2323,36 @@
       strip.setMatchFeedback('success');
       session.matchCount++;
 
-      // Refund a move on exact match
-      if (session.movesRemaining < session.movesMax) {
+      const didRefund = session.movesRemaining < session.movesMax;
+      if (didRefund) {
         session.movesRemaining = Math.min(session.movesMax, session.movesRemaining + CONFIG.moves.refundOnExact);
         session.moveRefundFlash = 1;
+        session.refundPopup = {
+          x: CONFIG.world.width - 130,
+          y: 110,
+          timer: 1.0,
+        };
+        session.refundExplained = true;
       }
       session.matchFeedback = { type: 'success', timer: 1.2 };
 
-      // Check if all latches are activated → level complete
+      const doorPos = { x: CONFIG.door.x, y: CONFIG.door.y };
+      session.latchAnim = {
+        timer: CONFIG.latchAnim.travelTime,
+        from: { x: latch.position.x, y: latch.position.y },
+        to: doorPos,
+      };
+
       const allDone = level.latches.every(l => l.activated);
       if (allDone) {
         session.matchFeedback = { type: 'success', timer: 2.0 };
         session.levelComplete = true;
-        // Delay level complete screen slightly so the player sees the banner
+
+        session.completionAnim = {
+          timer: 2.0,
+          particles: createCompletionParticles(),
+        };
+
         setTimeout(() => {
           if (game.state === GameState.PLAYING) {
             setState(GameState.LEVEL_COMPLETE);
@@ -1979,6 +2363,34 @@
       strip.setMatchFeedback('fail');
       session.matchFeedback = { type: 'fail', timer: 0.8 };
     }
+  }
+
+  function createCompletionParticles() {
+    const particles = [];
+    const cx = CONFIG.door.x;
+    const cy = CONFIG.door.y;
+    const colors = [
+      CONFIG.colors.matchGreen,
+      CONFIG.colors.matchGreenGlow,
+      CONFIG.colors.ice,
+      CONFIG.colors.targetMarker,
+      CONFIG.colors.frost,
+    ];
+    for (let i = 0; i < CONFIG.latchAnim.confettiCount; i++) {
+      const angle = (i / CONFIG.latchAnim.confettiCount) * Math.PI * 2 + Math.random() * 0.5;
+      const speed = 120 + Math.random() * 220;
+      particles.push({
+        x: cx,
+        y: cy,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed - 80,
+        r: 3 + Math.random() * 4,
+        color: colors[Math.floor(Math.random() * colors.length)],
+        life: 1.4 + Math.random() * 0.8,
+        maxLife: 2.2,
+      });
+    }
+    return particles;
   }
 
   const LevelRegistry = [FrozenInitiation];
@@ -2069,6 +2481,7 @@
       `Strips ${game.session.strips.length}`,
       `Matches ${game.session.matchCount}`,
       `Moves ${game.session.movesRemaining}/${game.session.movesMax}`,
+      `Tutorial step ${game.session.tutorialStep}`,
     ];
     ctx.font = `500 13px ${CONFIG.font}`;
     ctx.textAlign = 'left';
@@ -2145,8 +2558,8 @@
   }
 
   function nextLevel() {
-    // Phase 6: only one level exists; replay it.
-    // Future phases will advance to the next level index.
+    // Phase 7: Level 2 not yet implemented — replay Level 1.
+    // When Level 2 is added: LevelManager.load(1); setState(GameState.PLAYING);
     startGame();
   }
 
@@ -2207,7 +2620,6 @@
       case GameState.GAME_OVER:
         break;
       case GameState.LEVEL_COMPLETE:
-        // Update the level's visual animations while the overlay is shown
         LevelManager.update(dt);
         Hud.update();
         break;
@@ -2266,7 +2678,7 @@
     requestAnimationFrame(frame);
   }
 
-  window.FrostValve = { CONFIG, game, Input, Renderer, LevelManager, LevelRegistry, HeatCalc };
+  window.FrostValve = { CONFIG, game, Input, Renderer, LevelManager, LevelRegistry, HeatCalc, TutorialSystem };
 
   boot();
 })();
