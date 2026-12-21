@@ -1,102 +1,106 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Frost Valve: Bimetallic Simulation</title>
-  <link rel="stylesheet" href="style.css">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Frost Valve — Bimetallic Simulation</title>
+  <style>
+    :root {
+      --abyss: #050d16;
+      --frost: #e6f5fb;
+      --ice: #9be7ff;
+    }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--abyss);
+      font-family: "Bahnschrift", "DIN Alternate", "Arial Narrow",
+                   "Helvetica Neue", Arial, sans-serif;
+      color: var(--frost);
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    #game {
+      display: block;
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      touch-action: none;
+      cursor: crosshair;
+    }
+    #overlay {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 18px;
+      background: radial-gradient(
+        ellipse at center,
+        rgba(10, 25, 40, 0.92) 0%,
+        rgba(5, 13, 22, 0.98) 70%
+      );
+      backdrop-filter: blur(4px);
+      -webkit-backdrop-filter: blur(4px);
+      z-index: 10;
+      text-align: center;
+      padding: 24px;
+    }
+    #overlay h1 {
+      font-size: clamp(32px, 6vw, 64px);
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      color: var(--ice);
+      text-shadow: 0 0 24px rgba(155, 231, 255, 0.55);
+      margin-bottom: 4px;
+    }
+    #overlay p {
+      font-size: clamp(14px, 1.8vw, 18px);
+      font-weight: 500;
+      color: rgba(230, 245, 251, 0.75);
+      max-width: 520px;
+      line-height: 1.5;
+    }
+    #overlay button {
+      appearance: none;
+      border: 2px solid var(--ice);
+      background: rgba(8, 20, 34, 0.9);
+      color: var(--frost);
+      font-family: inherit;
+      font-size: clamp(14px, 1.6vw, 16px);
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      padding: 14px 40px;
+      cursor: pointer;
+      transition: background 0.18s ease, box-shadow 0.18s ease,
+                  transform 0.12s ease, border-color 0.18s ease;
+      border-radius: 2px;
+    }
+    #overlay button + button { margin-left: 12px; }
+    #overlay button:hover,
+    #overlay button:focus-visible {
+      background: rgba(155, 231, 255, 0.14);
+      border-color: var(--frost);
+      box-shadow: 0 0 24px rgba(155, 231, 255, 0.45);
+      outline: none;
+    }
+    #overlay button:active {
+      transform: translateY(1px) scale(0.99);
+      box-shadow: 0 0 12px rgba(155, 231, 255, 0.35);
+    }
+    @media (prefers-reduced-motion: reduce) {
+      #overlay button { transition: none; }
+    }
+  </style>
 </head>
 <body>
-
-  <canvas id="game-canvas" aria-label="Frost Valve game view" role="img"></canvas>
-
-  <!-- Title screen -->
-  <main id="title-screen" class="screen">
-    <div class="title-block">
-      <h1 class="game-title">Frost Valve</h1>
-      <div class="bimetal-bar" aria-hidden="true"><span class="steel"></span><span class="copper"></span></div>
-      <p class="game-subtitle">Bimetallic Simulation</p>
-      <p class="game-tagline">Steel and copper react to cold at different rates. Use that to keep the vault's coolant valve working.</p>
-
-      <div class="button-row">
-        <button id="btn-start" class="btn btn-primary" type="button">Start Game</button>
-      </div>
-
-      <dl class="controls-hint">
-        <div><dt>Enter</dt><dd>Start</dd></div>
-        <div><dt>Esc / P</dt><dd>Pause</dd></div>
-        <div><dt>R</dt><dd>Restart</dd></div>
-        <div><dt>F3</dt><dd>Debug info</dd></div>
-      </dl>
-    </div>
-  </main>
-
-  <!-- In-game HUD -->
-  <header id="hud" hidden>
-    <div class="hud-readouts">
-      <div class="hud-cell">
-        <span class="hud-label">Chamber</span>
-        <span id="hud-chamber" class="hud-value">-</span>
-      </div>
-      <div class="hud-cell">
-        <span class="hud-label">Core temperature</span>
-        <span id="hud-temp" class="hud-value">-</span>
-      </div>
-      <div class="hud-cell">
-        <span class="hud-label">Moves</span>
-        <span id="hud-moves" class="hud-value">-</span>
-      </div>
-      <!-- Phase 10: Level 3 timer readout (hidden unless the current level uses a timer) -->
-      <div class="hud-cell" id="hud-timer-cell" hidden>
-        <span class="hud-label">Time</span>
-        <span id="hud-timer" class="hud-value">0:00</span>
-      </div>
-    </div>
-    <div class="hud-actions">
-      <button id="btn-pause" class="btn btn-small" type="button">Pause</button>
-      <button id="btn-restart" class="btn btn-small" type="button">Restart</button>
-    </div>
-  </header>
-
-  <!-- Pause overlay -->
-  <section id="pause-screen" class="screen screen-center" hidden>
-    <div class="panel">
-      <h2 class="panel-title">Paused</h2>
-      <div class="button-column">
-        <button id="btn-resume" class="btn btn-primary" type="button">Resume</button>
-        <button id="btn-pause-restart" class="btn" type="button">Restart</button>
-        <button id="btn-menu" class="btn" type="button">Main menu</button>
-      </div>
-    </div>
-  </section>
-
-  <!-- Game over overlay -->
-  <section id="gameover-screen" class="screen screen-center" hidden>
-    <div class="panel panel-danger">
-      <h2 class="panel-title">Out of Moves</h2>
-      <p id="gameover-reason" class="panel-text">You ran out of moves before activating all circuit latches.</p>
-      <div class="button-column">
-        <button id="btn-gameover-restart" class="btn btn-primary" type="button">Try Again</button>
-        <button id="btn-gameover-menu" class="btn" type="button">Main menu</button>
-      </div>
-    </div>
-  </section>
-
-  <!-- Level complete overlay -->
-  <section id="levelcomplete-screen" class="screen screen-center" hidden>
-    <div class="panel panel-success">
-      <h2 id="levelcomplete-title" class="panel-title">Level Complete</h2>
-      <p id="levelcomplete-stats" class="panel-text">Chamber stabilized. The coolant valve is back online.</p>
-      <div class="button-column">
-        <button id="btn-complete-next" class="btn btn-primary" type="button">Continue</button>
-        <button id="btn-complete-replay" class="btn" type="button">Replay Level</button>
-        <button id="btn-complete-menu" class="btn" type="button">Main menu</button>
-      </div>
-    </div>
-  </section>
-
-  <noscript><p class="noscript">Frost Valve needs JavaScript to run.</p></noscript>
-
+  <canvas id="game" aria-label="Frost Valve simulation canvas"></canvas>
+  <div id="overlay"></div>
   <script src="game.js"></script>
 </body>
 </html>

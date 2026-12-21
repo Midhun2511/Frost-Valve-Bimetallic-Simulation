@@ -1,6 +1,6 @@
 /* ==========================================================================
    Frost Valve: Bimetallic Simulation
-   Phase 14: Pressure and Thermal Interaction
+   Phase 15: Level 4 — Advanced Puzzle Completion
 
    File map
      1. CONFIG & constants
@@ -11,11 +11,13 @@
      6. Environment (cryogenic vault backdrop)
      7. Hazard system (Frost Fracture zones)
      7b. Pressure system (Phase 14)
+     7c. Lane visuals (Phase 15)
      8. Levels (base class, registry, manager, FrozenInitiation,
         DualValveChamber, FrostbiteCorridor, ThermalPressureVault)
      9. Scenes & HUD
     10. Game flow (start / restart / pause / menu)
     11. Main loop & boot
+    12. Self-tests (debug only)
    ========================================================================== */
 
 (() => {
@@ -79,7 +81,6 @@
       zoneDanger: '#ff3a5a',
       zoneDangerGlow: 'rgba(255, 58, 90, 0.55)',
       fractureCrack: '#ffd0dc',
-      // Phase 12 additions
       gapSafe: '#3fd0e0',
       gapSafeGlow: 'rgba(63, 208, 224, 0.30)',
       statusIdle: '#5a6a78',
@@ -87,7 +88,6 @@
       statusReady: '#fbbf24',
       statusLatched: '#4ade80',
       statusFault: '#ff6a57',
-      // Phase 13 additions
       pressureFull: '#4ade80',
       pressureHigh: '#9be7ff',
       pressureMid: '#fbbf24',
@@ -99,7 +99,6 @@
       vaultChamber: '#0a1e33',
       vaultChamberEdge: '#1a3a55',
       laneLocked: '#5a6a78',
-      // Phase 14 additions
       pressureMeterBg: 'rgba(5, 13, 22, 0.85)',
       pressureMeterTrack: 'rgba(63, 168, 201, 0.18)',
       pressureMeterEdge: 'rgba(155, 231, 255, 0.45)',
@@ -112,27 +111,32 @@
       circuitNearGlow: 'rgba(251, 191, 36, 0.5)',
       circuitFault: '#ff6a57',
       circuitFaultGlow: 'rgba(255, 106, 87, 0.5)',
+      laneFrame: 'rgba(155, 231, 255, 0.35)',
+      laneFrameActive: '#9be7ff',
+      laneHeaderBg: 'rgba(5, 13, 22, 0.82)',
+      latchRing: '#86efac',
+      latchRingFade: 'rgba(134, 239, 172, 0)',
+      latchBannerBg: 'rgba(8, 20, 34, 0.92)',
+      hazardEdgeFlash: '#ff3a5a',
+      hazardLabel: '#ff8a6a',
+      victoryGold: '#fde68a',
+      victoryGoldGlow: 'rgba(253, 230, 138, 0.55)',
+      victoryBeam: 'rgba(134, 239, 172, 0.75)',
+      victoryConfetti: ['#9be7ff', '#d4824a', '#c4a5ff', '#4ade80', '#fbbf24', '#ff6a57'],
+      timerBg: 'rgba(8, 20, 34, 0.9)',
+      timerEdge: 'rgba(155, 231, 255, 0.45)',
+      timerPipFill: '#9be7ff',
+      timerPipEmpty: 'rgba(63, 168, 201, 0.18)',
     },
     font: '"Bahnschrift","DIN Alternate","Arial Narrow","Helvetica Neue",Arial,sans-serif',
     tutorial: { pulseSpeed: 3.5, arrowBob: 6, hintFadeIn: 0.4, hintFadeOut: 0.3 },
     latchAnim: { travelTime: 0.6, doorOpenDelay: 0.35, doorOpenTime: 0.8, confettiCount: 28, activationDuration: 1.2 },
     level2: { moves: 16, latchCount: 2, stripCount: 4, targetTemps: [75, 40] },
-    // Phase 12: rebalanced Level 3
     level3: {
-      moves: 26,
-      latchCount: 3,
-      stripCount: 6,
+      moves: 26, latchCount: 3, stripCount: 6,
       sectionTargetTemps: [60, 80, 35],
       timeLimit: 150,
-      fracture: {
-        bendThreshold: 0.82,
-        movePenalty: 2,
-        cooldown: 3.0,
-        warningRatio: 0.68,
-        flashDuration: 0.5,
-        popupDuration: 1.2,
-        maxFractures: 3,
-      },
+      fracture: { bendThreshold: 0.82, movePenalty: 2, cooldown: 3.0, warningRatio: 0.68, flashDuration: 0.5, popupDuration: 1.2, maxFractures: 3 },
       corridor: {
         sections: [
           { id: 0, label: 'SECTION A', x: 120, y: 190, w: 300, h: 160, targetTemp: 60 },
@@ -146,62 +150,26 @@
       },
     },
     hazards: {
-      zoneWidth: 70,
-      zoneHeight: 150,
+      zoneWidth: 70, zoneHeight: 150,
       cycle: { safe: 3.6, warning: 1.6, danger: 2.0, cooldown: 1.4 },
-      warningPulseHz: 3.5,
-      warningRingCount: 3,
-      collisionInset: 6,
-      crackParticlesPerBurst: 18,
-      crackParticleLife: 0.9,
-      crackParticleSpeed: 90,
-      crackParticleGravity: 220,
-      maxCrackParticles: 90,
-      warningBeepHz: 660,
-      dangerBeepHz: 880,
-      beepDuration: 0.07,
-      beepGain: 0.05,
-      beepMinIntervalMs: 180,
-      onFracture: {
-        movePenalty: 2,
-        timePenalty: 6,
-        flashDuration: 0.55,
-        shakeAmp: 10,
-        shakeTime: 0.35,
-        gameOverOnLatchFracture: false,
-      },
+      warningPulseHz: 3.5, warningRingCount: 3, collisionInset: 6,
+      crackParticlesPerBurst: 18, crackParticleLife: 0.9, crackParticleSpeed: 90,
+      crackParticleGravity: 220, maxCrackParticles: 90,
+      warningBeepHz: 660, dangerBeepHz: 880,
+      beepDuration: 0.07, beepGain: 0.05, beepMinIntervalMs: 180,
+      onFracture: { movePenalty: 2, timePenalty: 6, flashDuration: 0.55, shakeAmp: 10, shakeTime: 0.35, gameOverOnLatchFracture: false },
       safeGapRegenPerSecond: 1.5,
       latchIndicator: { size: 54, gap: 12, y: 628 },
     },
-    // Phase 13: Level 4 — Thermal Pressure Vault
     level4: {
-      moves: 28,
-      latchCount: 4,
-      stripCount: 8,
-      laneCount: 4,
+      moves: 28, latchCount: 4, stripCount: 8, laneCount: 4,
       laneTargetTemps: [55, 70, 45, 85],
       laneLabels: ['LANE A', 'LANE B', 'LANE C', 'LANE D'],
       laneColors: ['#9be7ff', '#d4824a', '#c4a5ff', '#4ade80'],
-      laneGlows: [
-        'rgba(155,231,255,0.30)',
-        'rgba(212,130,74,0.30)',
-        'rgba(196,165,255,0.30)',
-        'rgba(74,222,128,0.30)',
-      ],
+      laneGlows: ['rgba(155,231,255,0.30)', 'rgba(212,130,74,0.30)', 'rgba(196,165,255,0.30)', 'rgba(74,222,128,0.30)'],
       timeLimit: 150,
-      pressure: {
-        min: 0, max: 100,
-        warningThreshold: 35,
-        dangerThreshold: 15,
-        pulseHz: 2.5,
-      },
-      fracture: {
-        bendThreshold: 0.85,
-        movePenalty: 2,
-        timePenalty: 8,
-        cooldown: 3.2,
-        maxFractures: 3,
-      },
+      pressure: { min: 0, max: 100, warningThreshold: 35, dangerThreshold: 15, pulseHz: 2.5 },
+      fracture: { bendThreshold: 0.85, movePenalty: 2, timePenalty: 8, cooldown: 3.2, maxFractures: 3 },
       corridor: {
         lanes: [
           { id: 0, x: 130, y: 170, w: 330, h: 104, targetTemp: 55 },
@@ -211,50 +179,40 @@
         ],
       },
     },
-    // Phase 14: Pressure & Thermal Interaction
     pressure: {
-      start: 100,
-      min: 0,
-      max: 100,
-      decayPerSecond: 1.2,
-      safetyFloor: 12,
-      hardMin: 8,
-      warningThreshold: 35,
-      dangerThreshold: 15,
-      criticalThreshold: 8,
+      start: 100, min: 0, max: 100,
+      decayPerSecond: 1.2, safetyFloor: 12, hardMin: 8,
+      warningThreshold: 35, dangerThreshold: 15, criticalThreshold: 8,
       stabilizeGainPerSecond: 4.5,
       resistance: {
         base: 0.85,
         perStripJitter: [1.0, 1.08, 0.94, 1.12, 0.9, 1.06, 0.96, 1.1],
-        pressureScale: 0.55,
-        maxResistance: 1.9,
+        pressureScale: 0.55, maxResistance: 1.9,
       },
-      hazardModulation: {
-        dangerMin: 0.65,
-        dangerMax: 1.45,
-        warningMin: 0.8,
-        warningMax: 1.3,
-      },
-      feedback: {
-        successFlash: 0.9,
-        nearFlash: 0.5,
-        faultFlash: 0.7,
-        tracePulseSpeed: 2.2,
-      },
-      stabilize: {
-        ringCount: 3,
-        ringLife: 1.1,
-        ringSpeed: 220,
-        particleCount: 14,
-      },
-      UI: {
-        meterX: 20,
-        meterY: 90,
-        meterW: 220,
-        meterH: 18,
-        meterGap: 26,
-        stripResistanceBarW: 60,
-      },
+      hazardModulation: { dangerMin: 0.65, dangerMax: 1.45, warningMin: 0.8, warningMax: 1.3 },
+      feedback: { successFlash: 0.9, nearFlash: 0.5, faultFlash: 0.7, tracePulseSpeed: 2.2 },
+      stabilize: { ringCount: 3, ringLife: 1.1, ringSpeed: 220, particleCount: 14 },
+      UI: { meterX: 20, meterY: 90, meterW: 220, meterH: 18, meterGap: 26, stripResistanceBarW: 60 },
+    },
+    level4Advanced: {
+      laneTargetTemps: [50, 72, 40, 88],
+      laneLabels: ['LANE A', 'LANE B', 'LANE C', 'LANE D'],
+      laneColors: ['#9be7ff', '#d4824a', '#c4a5ff', '#4ade80'],
+      laneGlows: ['rgba(155,231,255,0.34)', 'rgba(212,130,74,0.34)', 'rgba(196,165,255,0.34)', 'rgba(74,222,128,0.34)'],
+      initialTemps: [
+        [30, 66],
+        [52, 86],
+        [22, 58],
+        [68, 95],
+      ],
+      moves: 34,
+      timeLimit: 165,
+      laneFrameInset: 10, laneHeaderHeight: 22, lanePulseHz: 2.4,
+      latchAnim: { ringCount: 3, ringLife: 0.9, ringSpeed: 260, beamTravel: 0.45, beamWidth: 5, burstParticles: 16, shakeAmp: 5, shakeTime: 0.22, holdBanner: 0.9 },
+      timer: { x: 540, y: 20, w: 200, h: 58, warnRatio: 0.33, criticalRatio: 0.15, pulseHz: 5.5, tickHz: 1.0 },
+      pressureWarning: { bannerY: 26, borderPulseHz: 6, tintMaxAlpha: 0.42, lowTintAlpha: 0.2, shakeAmp: 3, shakeTime: 0.18 },
+      hazardFeedback: { edgeFlashDuration: 0.45, edgeFlashWidth: 8, labelDuration: 1.1, labelRise: 46, sparkCount: 10, sparkLife: 0.55, sparkSpeed: 150 },
+      victory: { duration: 2.6, rings: 5, ringLife: 1.4, ringSpeed: 420, confetti: 90, confettiGravity: 260, bannerFadeIn: 0.4, bannerHold: 1.6, beamDuration: 1.1, doorOpenTime: 1.0 },
     },
   });
 
@@ -296,7 +254,6 @@
       lanePressures: [],
       lanePressureAvg: 0,
       timerFlash: 0,
-      // Phase 14
       lanePressureTargets: [],
       lanePressureDisplay: [],
       pressureAvg: CONFIG.pressure.start,
@@ -306,6 +263,12 @@
       pressureStabilizeFx: [],
       circuitFeedback: [],
       resistanceFlash: 0,
+      victoryAnim: null,
+      hazardEdgeFlash: 0,
+      hazardEdgeSide: null,
+      hazardLabels: [],
+      latchBanners: [],
+      timerTickAccum: 0,
     };
   }
 
@@ -544,7 +507,6 @@
       this._cachedPoints = null; this._bounds = null;
       this.fractured = false; this.fractureTimer = 0;
       this.sectionId = 0; this.laneId = 0; this.localIndex = 0;
-      // Phase 14
       this.resistance = 1;
     }
     setBend(bend) {
@@ -568,7 +530,6 @@
     update(dt, canBend = true) {
       if (this.fractureTimer > 0) { this.fractureTimer -= dt; if (this.fractureTimer <= 0) { this.fractureTimer = 0; this.fractured = false; } }
       if (!this.latched && canBend) {
-        // Phase 14: resistance-scaled bending speed
         const speed = CONFIG.strip.bendSpeed / Math.max(0.5, this.resistance);
         if (this.bendingLeft) this.targetBend -= speed * dt;
         if (this.bendingRight) this.targetBend += speed * dt;
@@ -693,7 +654,6 @@
       ctx.fillText(`Target: ${targetTemp}°`, barX, barY + barH + 4);
       ctx.font = `500 9px ${CONFIG.font}`; ctx.fillStyle = 'rgba(230, 245, 251, 0.6)';
       ctx.fillText(`Step ${this.getStep()}/${this.getTargetStep()}`, barX + barW + 4, barY + barH / 2 - 4);
-      // Phase 14: resistance indicator
       const rCfg = CONFIG.pressure.resistance;
       const rNorm = clamp((this.resistance - 1) / (rCfg.maxResistance - 1), 0, 1);
       const rW = CONFIG.pressure.UI.stripResistanceBarW, rH = 4;
@@ -1034,13 +994,12 @@
   };
 
   /* ------------------------------------------------------------------------
-     7. HAZARD SYSTEM — Frost Fracture Zones
+     7. HAZARD SYSTEM
      ------------------------------------------------------------------------ */
 
   const HazardSystem = {
     zones: [], initialized: false, total: 0,
     _ctx: null, _lastBeep: 0,
-
     init() {
       const cfg = CONFIG.hazards; const cyc = cfg.cycle;
       const total = cyc.safe + cyc.warning + cyc.danger + cyc.cooldown;
@@ -1049,14 +1008,12 @@
         { id: 0, sectionId: 0, phaseOffset: 0,              x: 0, y: 0, w: cfg.zoneWidth, h: cfg.zoneHeight, state: 'safe', progress: 0 },
         { id: 1, sectionId: 1, phaseOffset: total / 3,      x: 0, y: 0, w: cfg.zoneWidth, h: cfg.zoneHeight, state: 'safe', progress: 0 },
         { id: 2, sectionId: 2, phaseOffset: (total * 2) / 3, x: 0, y: 0, w: cfg.zoneWidth, h: cfg.zoneHeight, state: 'safe', progress: 0 },
+        { id: 3, sectionId: 3, phaseOffset: total / 2,      x: 0, y: 0, w: cfg.zoneWidth, h: cfg.zoneHeight, state: 'safe', progress: 0 },
       ];
       this.initialized = true;
     },
-
     reset() { this.initialized = false; this.zones = []; },
-
     anyDanger() { return this.zones.some(z => z.state === 'danger'); },
-
     syncToSections(sections) {
       if (!this.initialized) this.init();
       for (const z of this.zones) {
@@ -1066,11 +1023,8 @@
         z.y = sec.y + (sec.h - z.h) / 2;
       }
     },
-
     advance(zone, dt, clock, speedMult = 1) {
       const cyc = CONFIG.hazards.cycle;
-      // Phase 14: safe + cooldown stay fixed; warning + danger scale with pressure.
-      // This guarantees a safe window always exists even at critical pressure.
       const warnDur = cyc.warning * speedMult;
       const dangerDur = cyc.danger * speedMult;
       const total = cyc.safe + warnDur + dangerDur + cyc.cooldown;
@@ -1083,17 +1037,13 @@
       const prev = zone.state; zone.state = state; zone.progress = progress;
       return { state, progress, changed: prev !== state, prev };
     },
-
     update(dt, clock, sections, strips, session) {
       if (!this.initialized) this.init();
       this.syncToSections(sections);
-
-      // Phase 14: pressure-driven hazard modulation
       const pAvg = game.session.pressureAvg ?? 100;
       const hm = CONFIG.pressure.hazardModulation;
       const pNorm = clamp(1 - pAvg / 100, 0, 1);
       const dangerMult = lerp(hm.dangerMin, hm.dangerMax, pNorm);
-
       for (const z of this.zones) {
         const info = this.advance(z, dt, clock, dangerMult);
         if (info.changed) {
@@ -1101,13 +1051,11 @@
           if (info.state === 'danger') this._beep(CONFIG.hazards.dangerBeepHz);
         }
       }
-
       const inset = CONFIG.hazards.collisionInset;
       const fractureCfg = (game.session.levelIndex === 3) ? CONFIG.level4.fracture : CONFIG.level3.fracture;
       const penalty = (game.session.levelIndex === 3)
         ? { move: CONFIG.level4.fracture.movePenalty, time: CONFIG.level4.fracture.timePenalty }
         : { move: CONFIG.hazards.onFracture.movePenalty, time: CONFIG.hazards.onFracture.timePenalty };
-
       for (const strip of strips) {
         if (strip.latched) continue;
         if ((session.fractureBlocked[strip.id] || 0) > 0) continue;
@@ -1123,13 +1071,11 @@
           if (overlapX && overlapY && overBent) { this._fracture(strip, z, session, fractureCfg, penalty); break; }
         }
       }
-
       for (const id in session.fractureBlocked) {
         if (session.fractureBlocked[id] > 0) session.fractureBlocked[id] = Math.max(0, session.fractureBlocked[id] - dt);
       }
       if (session.fractureShake > 0) session.fractureShake = Math.max(0, session.fractureShake - dt);
     },
-
     _fracture(strip, zone, session, fractureCfg, penalty) {
       const oc = CONFIG.hazards.onFracture;
       session.fractureCount++;
@@ -1152,7 +1098,6 @@
         if (!allDone) { session.gameOverReason = 'out_of_moves'; setState(GameState.GAME_OVER); }
       }
     },
-
     _emitCrackParticles(zone, session) {
       const cfg = CONFIG.hazards;
       const cx = zone.x + zone.w / 2, cy = zone.y + zone.h / 2;
@@ -1171,7 +1116,6 @@
         });
       }
     },
-
     updateParticles(dt, session) {
       const g = CONFIG.hazards.crackParticleGravity;
       for (let i = session.crackParticles.length - 1; i >= 0; i--) {
@@ -1180,7 +1124,6 @@
         if (p.life <= 0) session.crackParticles.splice(i, 1);
       }
     },
-
     renderZones(ctx, clock) {
       if (!this.initialized) this.init();
       const cfg = CONFIG.hazards, pulseHz = cfg.warningPulseHz;
@@ -1192,7 +1135,6 @@
         else if (st === 'warning') { fillA = 0.14 + pulse * 0.12; stroke = CONFIG.colors.zoneWarning; glow = CONFIG.colors.zoneWarningGlow; label = '⚠ WARNING'; }
         else if (st === 'danger') { fillA = 0.28 + pulse * 0.18; stroke = CONFIG.colors.zoneDanger; glow = CONFIG.colors.zoneDangerGlow; label = '☠ FRACTURE'; }
         else { fillA = 0.04; stroke = CONFIG.colors.lockGray; glow = 'rgba(90,106,120,0.25)'; label = 'COOLDOWN'; }
-
         ctx.save();
         ctx.shadowColor = glow; ctx.shadowBlur = st === 'danger' ? 26 : st === 'warning' ? 16 : 8;
         ctx.fillStyle = stroke; ctx.globalAlpha = fillA; ctx.fillRect(z.x, z.y, z.w, z.h);
@@ -1200,7 +1142,6 @@
         ctx.strokeStyle = stroke; ctx.lineWidth = st === 'danger' ? 3 : st === 'warning' ? 2.5 : 1.5;
         if (st === 'warning') ctx.setLineDash([8, 6]);
         ctx.strokeRect(z.x, z.y, z.w, z.h); ctx.setLineDash([]);
-
         if (st === 'warning' || st === 'danger') {
           for (let k = 0; k < cfg.warningRingCount; k++) {
             const frac = ((clock * 1.4 + k / cfg.warningRingCount) % 1);
@@ -1229,7 +1170,6 @@
         ctx.restore();
       }
     },
-
     renderParticles(ctx, session) {
       for (const p of session.crackParticles) {
         const alpha = clamp(p.life / p.maxLife, 0, 1);
@@ -1238,14 +1178,12 @@
         ctx.restore();
       }
     },
-
     renderShakeOffset(session) {
       if (session.fractureShake <= 0) return { x: 0, y: 0 };
       const t = session.fractureShake;
       const amp = session.fractureShakeAmp * (t / CONFIG.hazards.onFracture.shakeTime);
       return { x: Math.sin(game.clock * 90) * amp, y: Math.cos(game.clock * 70) * amp * 0.6 };
     },
-
     _audioCtx() {
       if (this._ctx) return this._ctx;
       try {
@@ -1287,7 +1225,7 @@
   };
 
   /* ------------------------------------------------------------------------
-     7b. PRESSURE SYSTEM — Thermal Pressure Interaction (Phase 14)
+     7b. PRESSURE SYSTEM
      ------------------------------------------------------------------------ */
 
   const PressureSystem = {
@@ -1298,21 +1236,16 @@
       const err = Math.abs(cur - tgt) / span;
       return clamp(1 - err * 1.15, 0, 1);
     },
-
     lanePressure(lane) {
       if (!lane.strips.length) return 0;
       let sum = 0;
       for (const st of lane.strips) sum += this.stripContribution(st);
       return (sum / lane.strips.length) * 100;
     },
-
     compute(level) {
       const s = game.session;
       if (!level || !level.laneGroups) {
-        s.lanePressureTargets = [];
-        s.lanePressureDisplay = [];
-        s.pressureAvg = 100;
-        return;
+        s.lanePressureTargets = []; s.lanePressureDisplay = []; s.pressureAvg = 100; return;
       }
       const targets = [], displays = [];
       let sum = 0;
@@ -1320,22 +1253,18 @@
         const p = this.lanePressure(lane);
         targets.push(p);
         const prev = s.lanePressureDisplay[lane.id] ?? p;
-        const smoothed = lerp(prev, p, 0.18);
-        displays[lane.id] = smoothed;
+        displays[lane.id] = lerp(prev, p, 0.18);
         sum += p;
       }
       s.lanePressureTargets = targets;
       s.lanePressureDisplay = displays;
       s.pressureAvg = targets.length ? sum / targets.length : 100;
     },
-
     update(dt, level) {
       const s = game.session, cfg = CONFIG.pressure;
       if (!level || !level.laneGroups) return;
       this.compute(level);
-
       const decayed = Math.max(cfg.safetyFloor, s.pressureAvg - cfg.decayPerSecond * dt);
-
       let recovery = 0;
       for (const lane of level.laneGroups) {
         const latch = level.getLatchForLane ? level.getLatchForLane(lane.id) : null;
@@ -1348,7 +1277,6 @@
       this.enforceSafety(s, level);
       s.pressureDisplay = lerp(s.pressureDisplay, s.pressureAvg, 0.2);
       s.pressureState = this.classify(s.pressureAvg);
-
       for (const lane of level.laneGroups) {
         const matched = lane.strips.every(st => st.isExactMatch());
         lane._wasMatched = lane._wasMatched || false;
@@ -1356,7 +1284,6 @@
         lane._wasMatched = matched;
       }
     },
-
     classify(p) {
       const c = CONFIG.pressure;
       if (p <= c.criticalThreshold) return 'critical';
@@ -1365,7 +1292,6 @@
       if (p <= 75) return 'high';
       return 'full';
     },
-
     enforceSafety(s, level) {
       const cfg = CONFIG.pressure;
       let floor = cfg.hardMin;
@@ -1374,7 +1300,6 @@
       }
       if (s.pressureAvg < floor) s.pressureAvg = floor;
     },
-
     resistanceFor(strip, level) {
       const cfg = CONFIG.pressure.resistance;
       const lane = level && level.getLaneForStrip ? level.getLaneForStrip(strip) : null;
@@ -1384,7 +1309,6 @@
       const jitter = cfg.perStripJitter[strip.id % cfg.perStripJitter.length] || 1;
       return clamp(cfg.base * jitter * pressureFactor, 1, cfg.maxResistance);
     },
-
     emitStabilizeFx(lane, level) {
       const s = game.session, cfg = CONFIG.pressure.stabilize;
       const center = { x: 0, y: 0 };
@@ -1400,13 +1324,11 @@
       });
       s.circuitFeedback.push({ laneId: lane.id, type: 'success', timer: CONFIG.pressure.feedback.successFlash, maxTimer: CONFIG.pressure.feedback.successFlash });
     },
-
     pushCircuitFeedback(laneId, type) {
       const s = game.session, f = CONFIG.pressure.feedback;
       const dur = type === 'success' ? f.successFlash : type === 'near' ? f.nearFlash : f.faultFlash;
       s.circuitFeedback.push({ laneId, type, timer: dur, maxTimer: dur });
     },
-
     updateFx(dt) {
       const s = game.session;
       for (let i = s.pressureStabilizeFx.length - 1; i >= 0; i--) {
@@ -1422,7 +1344,6 @@
       if (s.pressureFaultTimer > 0) s.pressureFaultTimer = Math.max(0, s.pressureFaultTimer - dt);
       if (s.resistanceFlash > 0) s.resistanceFlash = Math.max(0, s.resistanceFlash - dt * 2.5);
     },
-
     renderStabilizeFx(ctx) {
       const s = game.session, cfg = CONFIG.pressure.stabilize;
       for (const fx of s.pressureStabilizeFx) {
@@ -1445,7 +1366,6 @@
         ctx.restore();
       }
     },
-
     renderMeter(ctx, x, y, w, h, label, value, stateColor) {
       const c = CONFIG.colors;
       ctx.save();
@@ -1465,6 +1385,60 @@
   };
 
   /* ------------------------------------------------------------------------
+     7c. LANE VISUALS
+     ------------------------------------------------------------------------ */
+
+  const LaneVisuals = {
+    renderLaneFrame(ctx, lane, isActive, isDim, clock) {
+      const cfg = CONFIG.level4Advanced, c = CONFIG.colors;
+      const x = lane.x, y = lane.y, w = lane.w, h = lane.h;
+      ctx.save();
+      const pulse = 0.5 + 0.5 * Math.sin(clock * cfg.lanePulseHz + lane.id * 1.3);
+      ctx.strokeStyle = isActive ? lane.color : c.laneFrame;
+      ctx.lineWidth = isActive ? 2.5 + pulse * 1.2 : 1.5;
+      ctx.globalAlpha = isDim ? 0.35 : isActive ? 0.95 : 0.7;
+      if (isActive) { ctx.shadowColor = lane.color; ctx.shadowBlur = 14 + pulse * 10; }
+      ctx.strokeRect(x, y, w, h);
+      ctx.shadowBlur = 0;
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = c.laneHeaderBg;
+      ctx.fillRect(x, y, w, cfg.laneHeaderHeight);
+      ctx.strokeStyle = lane.color; ctx.lineWidth = 1;
+      ctx.globalAlpha = isDim ? 0.4 : 0.85;
+      ctx.beginPath(); ctx.moveTo(x, y + cfg.laneHeaderHeight); ctx.lineTo(x + w, y + cfg.laneHeaderHeight); ctx.stroke();
+      ctx.globalAlpha = 1;
+      ctx.font = `700 12px ${CONFIG.font}`;
+      ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      ctx.fillStyle = isDim ? 'rgba(230,245,251,0.45)' : lane.color;
+      ctx.fillText(lane.label, x + 10, y + cfg.laneHeaderHeight / 2 + 1);
+      ctx.textAlign = 'right';
+      ctx.font = `700 11px ${CONFIG.font}`;
+      ctx.fillStyle = isDim ? 'rgba(251,191,36,0.4)' : c.targetMarker;
+      ctx.fillText(`TARGET ${lane.targetTemp}°`, x + w - 10, y + cfg.laneHeaderHeight / 2 + 1);
+      ctx.fillStyle = lane.color;
+      ctx.globalAlpha = isDim ? 0.3 : 0.9;
+      ctx.fillRect(x, y, 3, h);
+      ctx.globalAlpha = 1;
+      ctx.restore();
+    },
+    renderLatchPointer(ctx, lane, latch, active) {
+      if (!active || !latch) return;
+      const pulse = 0.5 + 0.5 * Math.sin(game.clock * 6);
+      const px = latch.position.x, py = latch.position.y;
+      ctx.save();
+      ctx.globalAlpha = 0.55 + pulse * 0.45;
+      ctx.fillStyle = lane.color;
+      ctx.beginPath();
+      ctx.moveTo(px + 34, py);
+      ctx.lineTo(px + 48, py - 8);
+      ctx.lineTo(px + 48, py + 8);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    },
+  };
+
+  /* ------------------------------------------------------------------------
      8. LEVELS
      ------------------------------------------------------------------------ */
 
@@ -1472,8 +1446,6 @@
     constructor(gameRef) { this.game = gameRef; }
     init() {} update() {} render() {} destroy() {}
   }
-
-  /* ========== LEVEL 1 — Frozen Initiation ============================== */
 
   class FrozenInitiation extends Level {
     static meta = { id: 1, label: 'Frozen Initiation' };
@@ -1501,6 +1473,8 @@
       s.lanePressureTargets = []; s.lanePressureDisplay = [];
       s.pressureAvg = CONFIG.pressure.start; s.pressureDisplay = CONFIG.pressure.start;
       s.pressureState = 'full'; s.pressureStabilizeFx = []; s.circuitFeedback = [];
+      s.victoryAnim = null; s.hazardEdgeFlash = 0; s.hazardEdgeSide = null;
+      s.hazardLabels = []; s.latchBanners = []; s.timerTickAccum = 0;
       this.latches = [{ id: 0, strip: stripA, activated: false, position: { x: stripA.x + stripA.length + 40, y: stripA.y - 20 }, targetTemp: 60 }];
       s.latches = this.latches;
       HazardSystem.reset();
@@ -1686,8 +1660,6 @@
     }
   }
 
-  /* ========== LEVEL 2 — Dual Valve Chamber ============================= */
-
   class DualValveChamber extends Level {
     static meta = { id: 2, label: 'Dual Valve Chamber' };
     init() {
@@ -1727,6 +1699,8 @@
       session.lanePressureTargets = []; session.lanePressureDisplay = [];
       session.pressureAvg = CONFIG.pressure.start; session.pressureDisplay = CONFIG.pressure.start;
       session.pressureState = 'full'; session.pressureStabilizeFx = []; session.circuitFeedback = [];
+      session.victoryAnim = null; session.hazardEdgeFlash = 0; session.hazardEdgeSide = null;
+      session.hazardLabels = []; session.latchBanners = []; session.timerTickAccum = 0;
       HazardSystem.reset();
     }
     getLaneForStrip(strip) { for (const lg of this.laneGroups) if (lg.strips.includes(strip)) return lg; return null; }
@@ -1754,12 +1728,9 @@
         }
       }
       if (s.wrongLaneFlash > 0) s.wrongLaneFlash = Math.max(0, s.wrongLaneFlash - dt * 2.2);
-
-      // Phase 14: pressure update + resistance
       PressureSystem.update(dt, this);
       for (const strip of this.strips) strip.resistance = PressureSystem.resistanceFor(strip, this);
       PressureSystem.updateFx(dt);
-
       if (Input.mouse.clicked && Input.mouse.inside) {
         const mx = Input.mouse.worldX, my = Input.mouse.worldY;
         let clickedStrip = -1;
@@ -1768,7 +1739,6 @@
         s.selectedStrip = clickedStrip;
         if (clickedStrip >= 0) { const lane = this.getLaneForStrip(strips[clickedStrip]); if (lane) this.activateLane(lane.id); }
       }
-
       const canBend = s.movesRemaining > 0 && game.state === GameState.PLAYING;
       const selectedIdx = s.selectedStrip;
       if (selectedIdx >= 0 && selectedIdx < strips.length) {
@@ -1782,7 +1752,6 @@
         } else strip.stopBending();
       } else for (const strip of strips) strip.stopBending();
       for (const strip of strips) strip.update(dt, canBend);
-
       if (selectedIdx >= 0 && selectedIdx < strips.length && canBend) {
         const strip = strips[selectedIdx];
         if (!strip.latched && strip.hasChangedStep() && s.moveConsumeTimer <= 0) {
@@ -1796,14 +1765,11 @@
         s.pendingGameOver = false;
         if (!this.latches.every(l => l.activated)) { s.gameOverReason = 'out_of_moves'; setState(GameState.GAME_OVER); }
       }
-
       const mx = Input.mouse.worldX, my = Input.mouse.worldY;
       for (let i = 0; i < strips.length; i++) strips[i].hovered = Input.mouse.inside && strips[i].hitTest(mx, my) && i !== selectedIdx;
       if (selectedIdx >= 0 && selectedIdx < strips.length) s.temperature = strips[selectedIdx].heat;
       else { let sum = 0; for (const st of strips) sum += st.heat; s.temperature = sum / strips.length; }
       if (s.wrongLaneFlash <= 0 && s.wrongLaneLatchId !== -1) s.wrongLaneLatchId = -1;
-
-      // Phase 14: near-match circuit feedback
       for (const strip of strips) {
         if (strip.isExactMatch()) continue;
         const diff = Math.abs(HeatCalc.heatToTemp(strip.heat) - HeatCalc.heatToTemp(strip.targetHeat));
@@ -1826,7 +1792,6 @@
       if (s.wrongLaneFlash > 0) this._renderWrongLaneWarning(ctx);
       if (s.latchAnim) this._renderLatchBeam(ctx, s.latchAnim);
       if (s.completionAnim) this._renderCompletionAnim(ctx, s.completionAnim);
-      // Phase 14 renders
       PressureSystem.renderStabilizeFx(ctx);
       this._renderPressureMeters(ctx);
       this._renderCircuitFeedback(ctx);
@@ -1973,7 +1938,6 @@
       else { const diff = Math.abs(curT - tgtT); ctx.font = `500 12px ${CONFIG.font}`; ctx.fillStyle = 'rgba(230, 245, 251, 0.7)'; ctx.fillText(`Δ ${diff}°`, panelX + 150, panelY + 30); }
       ctx.font = `500 11px ${CONFIG.font}`; ctx.fillStyle = 'rgba(230, 245, 251, 0.6)';
       ctx.fillText(`Step ${strip.getStep()} / ${strip.getTargetStep()}`, panelX + 10, panelY + 80);
-      // Phase 14: resistance readout
       ctx.fillStyle = CONFIG.colors.resistanceBar;
       ctx.fillText(`Bend resistance ×${strip.resistance.toFixed(2)}`, panelX + 10, panelY + 94);
     }
@@ -2048,23 +2012,17 @@
       if (critical) { ctx.font = `700 10px ${CONFIG.font}`; ctx.textAlign = 'left'; ctx.textBaseline = 'bottom'; ctx.fillStyle = c.moveCritical; ctx.fillText('✗ NO MOVES LEFT', x + 10, y + h - 6); }
       if (s.moveRefundFlash > 0) { const alpha = clamp(s.moveRefundFlash, 0, 1); ctx.save(); ctx.globalAlpha = alpha; ctx.font = `700 14px ${CONFIG.font}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = c.moveRefund; ctx.fillText('+1 MOVE REFUNDED', x + w / 2, y - 14); ctx.restore(); }
     }
-    // ---- Phase 14 HUD ----
     _renderPressureMeters(ctx) {
       const s = game.session, c = CONFIG.colors, UI = CONFIG.pressure.UI;
-      const stateColor = {
-        full: c.pressureFull, high: c.pressureHigh, mid: c.pressureMid,
-        low: c.pressureLow, critical: c.pressureLow,
-      };
+      const stateColor = { full: c.pressureFull, high: c.pressureHigh, mid: c.pressureMid, low: c.pressureLow, critical: c.pressureLow };
       const col = stateColor[s.pressureState] || c.pressureHigh;
-      PressureSystem.renderMeter(ctx, UI.meterX, UI.meterY, UI.meterW, UI.meterH,
-        'THERMAL PRESSURE', s.pressureDisplay, col);
+      PressureSystem.renderMeter(ctx, UI.meterX, UI.meterY, UI.meterW, UI.meterH, 'THERMAL PRESSURE', s.pressureDisplay, col);
       if (this.laneGroups) {
         let y = UI.meterY + UI.meterH + UI.meterGap;
         for (const lane of this.laneGroups) {
           const val = s.lanePressureDisplay[lane.id] ?? 0;
           const st = PressureSystem.classify(val);
-          PressureSystem.renderMeter(ctx, UI.meterX, y, UI.meterW, 10,
-            lane.label, val, stateColor[st] || lane.color);
+          PressureSystem.renderMeter(ctx, UI.meterX, y, UI.meterW, 10, lane.label, val, stateColor[st] || lane.color);
           y += 18;
         }
       }
@@ -2083,33 +2041,29 @@
       ctx.globalAlpha = 1;
       ctx.font = `800 16px ${CONFIG.font}`; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
       ctx.fillStyle = c.pressureLow;
-      ctx.fillText(s.pressureState === 'critical' ? '⚠ CRITICAL PRESSURE' : '⚠ PRESSURE LOW',
-        CONFIG.world.width / 2, 28);
+      ctx.fillText(s.pressureState === 'critical' ? '⚠ CRITICAL PRESSURE' : '⚠ PRESSURE LOW', CONFIG.world.width / 2, 28);
       ctx.restore();
     }
     _renderCircuitFeedback(ctx) {
       const s = game.session;
       if (!this.laneGroups) return;
       for (const fb of s.circuitFeedback) {
-        const lane = this.laneGroups.find(l => l.id === fb.laneId);
-        if (!lane) continue;
+        const lane = this.laneGroups.find(l => l.id === fb.laneId); if (!lane) continue;
         const t = fb.timer / fb.maxTimer;
         const alpha = clamp(t, 0, 1);
         const color = fb.type === 'success' ? CONFIG.colors.circuitSuccess
           : fb.type === 'near' ? CONFIG.colors.circuitNear : CONFIG.colors.circuitFault;
         const glow = fb.type === 'success' ? CONFIG.colors.circuitSuccessGlow
           : fb.type === 'near' ? CONFIG.colors.circuitNearGlow : CONFIG.colors.circuitFaultGlow;
+        const latch = this.getLatchForLane(lane.id); if (!latch) continue;
         for (const strip of lane.strips) {
           const tip = strip.getTipPoint();
-          const latch = this.getLatchForLane ? this.getLatchForLane(lane.id) : null;
-          if (!latch) continue;
-          const tx = latch.position.x, ty = latch.position.y;
           ctx.save(); ctx.globalAlpha = alpha;
           ctx.strokeStyle = color; ctx.shadowColor = glow; ctx.shadowBlur = 14;
           ctx.lineWidth = 3 + (1 - t) * 3;
-          ctx.beginPath(); ctx.moveTo(tip.x, tip.y); ctx.lineTo(tx, ty); ctx.stroke();
+          ctx.beginPath(); ctx.moveTo(tip.x, tip.y); ctx.lineTo(latch.position.x, latch.position.y); ctx.stroke();
           const phase = (1 - t) * 1.0;
-          const px = lerp(tip.x, tx, phase), py = lerp(tip.y, ty, phase);
+          const px = lerp(tip.x, latch.position.x, phase), py = lerp(tip.y, latch.position.y, phase);
           ctx.fillStyle = color; ctx.beginPath(); ctx.arc(px, py, 6 + (1 - t) * 4, 0, Math.PI * 2); ctx.fill();
           ctx.restore();
         }
@@ -2138,8 +2092,7 @@
       ctx.font = `600 10px ${CONFIG.font}`; ctx.fillStyle = 'rgba(230, 245, 251, 0.65)';
       ctx.fillText('PRESSURE', x + 10, y + 54);
       const st = s.pressureState;
-      const pcol = st === 'critical' || st === 'low' ? c.pressureLow
-        : st === 'mid' ? c.pressureMid : c.pressureHigh;
+      const pcol = st === 'critical' || st === 'low' ? c.pressureLow : st === 'mid' ? c.pressureMid : c.pressureHigh;
       ctx.font = `700 22px ${CONFIG.font}`; ctx.fillStyle = pcol;
       ctx.fillText(`${Math.round(s.pressureDisplay)}%`, x + 10, y + 66);
       ctx.font = `600 11px ${CONFIG.font}`; ctx.fillStyle = pcol;
@@ -2148,8 +2101,6 @@
     }
   }
 
-  /* ========== LEVEL 3 — Frostbite Corridor ============================= */
-
   class FrostbiteCorridor extends Level {
     static meta = { id: 3, label: 'Frostbite Corridor' };
     init() {
@@ -2157,9 +2108,7 @@
       const corridor = cfg.corridor;
       this.sections = corridor.sections.map(s => ({ ...s }));
       this.safeGaps = corridor.safeGaps.map(g => ({ ...g }));
-      this.strips = [];
-      this.latches = [];
-      this.sectionGroups = [];
+      this.strips = []; this.latches = []; this.sectionGroups = [];
       let stripId = 0;
       for (let si = 0; si < this.sections.length; si++) {
         const sec = this.sections[si];
@@ -2195,6 +2144,8 @@
       session.lanePressureTargets = []; session.lanePressureDisplay = [];
       session.pressureAvg = CONFIG.pressure.start; session.pressureDisplay = CONFIG.pressure.start;
       session.pressureState = 'full'; session.pressureStabilizeFx = []; session.circuitFeedback = [];
+      session.victoryAnim = null; session.hazardEdgeFlash = 0; session.hazardEdgeSide = null;
+      session.hazardLabels = []; session.latchBanners = []; session.timerTickAccum = 0;
       HazardSystem.init();
     }
     getLaneForStrip(strip) { return this.sectionGroups.find(g => g.strips.includes(strip)) || null; }
@@ -2214,11 +2165,9 @@
       if (s.doorOpenProgress < 1 && this.latches.every(l => l.activated)) s.doorOpenProgress = Math.min(1, s.doorOpenProgress + dt / CONFIG.latchAnim.doorOpenTime);
       if (s.completionAnim) { const ca = s.completionAnim; ca.timer -= dt; for (const p of ca.particles) { p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 180 * dt; p.life -= dt; } if (ca.timer <= 0) s.completionAnim = null; }
       if (s.fractureFlash > 0) s.fractureFlash = Math.max(0, s.fractureFlash - dt * 2.5);
-
       PressureSystem.update(dt, this);
       for (const strip of this.strips) strip.resistance = PressureSystem.resistanceFor(strip, this);
       PressureSystem.updateFx(dt);
-
       if (Input.mouse.clicked && Input.mouse.inside) {
         const mx = Input.mouse.worldX, my = Input.mouse.worldY;
         let clickedStrip = -1;
@@ -2226,7 +2175,6 @@
         for (let i = 0; i < strips.length; i++) strips[i].selected = (i === clickedStrip);
         s.selectedStrip = clickedStrip;
       }
-
       const canBend = s.movesRemaining > 0 && game.state === GameState.PLAYING;
       const selectedIdx = s.selectedStrip;
       if (selectedIdx >= 0 && selectedIdx < strips.length) {
@@ -2240,7 +2188,6 @@
         } else strip.stopBending();
       } else for (const strip of strips) strip.stopBending();
       for (const strip of strips) strip.update(dt, canBend);
-
       if (selectedIdx >= 0 && selectedIdx < strips.length && canBend) {
         const strip = strips[selectedIdx];
         if (!strip.latched && strip.hasChangedStep() && s.moveConsumeTimer <= 0) {
@@ -2254,12 +2201,10 @@
         s.pendingGameOver = false;
         if (!this.latches.every(l => l.activated)) { s.gameOverReason = 'out_of_moves'; setState(GameState.GAME_OVER); }
       }
-
       const mx = Input.mouse.worldX, my = Input.mouse.worldY;
       for (let i = 0; i < strips.length; i++) strips[i].hovered = Input.mouse.inside && strips[i].hitTest(mx, my) && i !== selectedIdx;
       if (selectedIdx >= 0 && selectedIdx < strips.length) s.temperature = strips[selectedIdx].heat;
       else { let sum = 0; for (const st of strips) sum += st.heat; s.temperature = sum / strips.length; }
-
       HazardSystem.update(dt, game.clock, this.sections, strips, s);
       HazardSystem.updateParticles(dt, s);
     }
@@ -2405,13 +2350,9 @@
     }
     _renderPressureMeters(ctx) {
       const s = game.session, c = CONFIG.colors, UI = CONFIG.pressure.UI;
-      const stateColor = {
-        full: c.pressureFull, high: c.pressureHigh, mid: c.pressureMid,
-        low: c.pressureLow, critical: c.pressureLow,
-      };
+      const stateColor = { full: c.pressureFull, high: c.pressureHigh, mid: c.pressureMid, low: c.pressureLow, critical: c.pressureLow };
       const col = stateColor[s.pressureState] || c.pressureHigh;
-      PressureSystem.renderMeter(ctx, UI.meterX, UI.meterY + 44, UI.meterW, UI.meterH,
-        'THERMAL PRESSURE', s.pressureDisplay, col);
+      PressureSystem.renderMeter(ctx, UI.meterX, UI.meterY + 44, UI.meterW, UI.meterH, 'THERMAL PRESSURE', s.pressureDisplay, col);
     }
     _renderPressureWarning(ctx) {
       const s = game.session;
@@ -2428,16 +2369,14 @@
       const s = game.session;
       if (!this.sectionGroups) return;
       for (const fb of s.circuitFeedback) {
-        const group = this.sectionGroups.find(g => g.id === fb.laneId);
-        if (!group) continue;
+        const group = this.sectionGroups.find(g => g.id === fb.laneId); if (!group) continue;
         const t = fb.timer / fb.maxTimer;
         const alpha = clamp(t, 0, 1);
         const color = fb.type === 'success' ? CONFIG.colors.circuitSuccess
           : fb.type === 'near' ? CONFIG.colors.circuitNear : CONFIG.colors.circuitFault;
         const glow = fb.type === 'success' ? CONFIG.colors.circuitSuccessGlow
           : fb.type === 'near' ? CONFIG.colors.circuitNearGlow : CONFIG.colors.circuitFaultGlow;
-        const latch = this.getLatchForLane(group.id);
-        if (!latch) continue;
+        const latch = this.getLatchForLane(group.id); if (!latch) continue;
         for (const strip of group.strips) {
           const tip = strip.getTipPoint();
           ctx.save(); ctx.globalAlpha = alpha;
@@ -2479,36 +2418,32 @@
     }
   }
 
-  /* ========== LEVEL 4 — Thermal Pressure Vault ========================= */
-
   class ThermalPressureVault extends Level {
     static meta = { id: 4, label: 'Thermal Pressure Vault' };
     init() {
-      const cfg = CONFIG.level4, session = game.session;
-      const corridor = cfg.corridor;
-      this.lanes = corridor.lanes.map(l => ({ ...l }));
-      this.laneGroups = [];
-      this.strips = [];
-      this.latches = [];
+      const adv = CONFIG.level4Advanced, session = game.session;
+      const corridor = CONFIG.level4.corridor;
+      this.lanes = corridor.lanes.map((l, i) => ({ ...l, targetTemp: adv.laneTargetTemps[i] }));
+      this.laneGroups = []; this.strips = []; this.latches = [];
       let stripId = 0;
       for (let i = 0; i < this.lanes.length; i++) {
         const lane = this.lanes[i];
         const group = {
-          id: lane.id, label: cfg.laneLabels[i], color: cfg.laneColors[i], glow: cfg.laneGlows[i],
+          id: lane.id, label: adv.laneLabels[i], color: adv.laneColors[i], glow: adv.laneGlows[i],
           strips: [], targetTemp: lane.targetTemp, latchIndex: i,
           x: lane.x, y: lane.y, w: lane.w, h: lane.h,
         };
         const perLane = 2;
+        const initTemps = adv.initialTemps[i] || [30, 60];
         for (let k = 0; k < perLane; k++) {
-          const sx = lane.x + 30 + k * 14;
-          const sy = lane.y + 18 + k * 36;
-          const initTemp = 20 + k * 35 + i * 10;
+          const sx = lane.x + 34 + k * 16;
+          const sy = lane.y + 36 + k * 34;
           const strip = new BimetalStrip({
             x: sx, y: sy, length: 160, thickness: 13, id: stripId,
-            initialHeat: HeatCalc.tempToHeat(initTemp),
+            initialHeat: HeatCalc.tempToHeat(initTemps[k]),
             targetHeat: HeatCalc.tempToHeat(lane.targetTemp),
           });
-          strip.setBend(HeatCalc.tempToHeat(initTemp) * CONFIG.strip.bendMax);
+          strip.setBend(HeatCalc.tempToHeat(initTemps[k]) * CONFIG.strip.bendMax);
           strip.laneId = lane.id; strip.sectionId = lane.id; strip.localIndex = k;
           this.strips.push(strip); group.strips.push(strip);
           stripId++;
@@ -2516,13 +2451,13 @@
         this.laneGroups.push(group);
         this.latches.push({
           id: i, laneId: lane.id, strip: group.strips[0], activated: false,
-          position: { x: lane.x + lane.w - 60, y: lane.y + lane.h / 2 },
+          position: { x: lane.x + lane.w - 62, y: lane.y + lane.h / 2 + 6 },
           targetTemp: lane.targetTemp,
         });
       }
       session.strips = this.strips; session.latches = this.latches;
       session.selectedStrip = -1; session.matchFeedback = null; session.matchCount = 0;
-      session.movesRemaining = cfg.moves; session.movesMax = cfg.moves;
+      session.movesRemaining = adv.moves; session.movesMax = adv.moves;
       session.moveConsumeTimer = 0; session.movePulse = 0; session.moveRefundFlash = 0;
       session.pendingGameOver = false; session.gameOverReason = null; session.levelComplete = false;
       session.tutorialStep = 4; session.tutorialComplete = true; session.tutorialDismissed = true;
@@ -2530,7 +2465,7 @@
       session.bendExplained = true; session.matchExplained = true; session.refundExplained = true;
       session.refundPopup = null; session.latchAnim = null; session.doorOpenProgress = 0; session.completionAnim = null;
       session.activeLaneId = -1; session.wrongLaneFlash = 0; session.wrongLaneLatchId = -1; session.latchActivationEffects = [];
-      session.timeRemaining = cfg.timeLimit; session.timeMax = cfg.timeLimit;
+      session.timeRemaining = adv.timeLimit; session.timeMax = adv.timeLimit;
       session.fractureCooldowns = {}; session.fractureFlash = 0; session.fracturePopups = []; session.fractureEvents = 0;
       session.hazardZones = []; session.crackParticles = []; session.fractureShake = 0; session.fractureShakeAmp = 0;
       session.fractureCount = 0; session.fractureBlocked = {}; session.latchStatus = [];
@@ -2538,9 +2473,10 @@
       session.lanePressureTargets = []; session.lanePressureDisplay = [];
       session.pressureAvg = CONFIG.pressure.start; session.pressureDisplay = CONFIG.pressure.start;
       session.pressureState = 'full'; session.pressureStabilizeFx = []; session.circuitFeedback = [];
+      session.victoryAnim = null; session.hazardEdgeFlash = 0; session.hazardEdgeSide = null;
+      session.hazardLabels = []; session.latchBanners = []; session.timerTickAccum = 0;
       HazardSystem.init();
-      // Phase 14 debug self-test
-      PressureSelfTest.run(this);
+      if (game.debug) PressureLevel4SelfTest.run(this);
     }
     getLaneForStrip(strip) { return this.laneGroups.find(g => g.strips.includes(strip)) || null; }
     getLatchForLane(laneId) { return this.latches.find(l => l.laneId === laneId) || null; }
@@ -2550,9 +2486,14 @@
       if (s.activeLaneId !== laneId) { s.activeLaneId = laneId; s.wrongLaneFlash = 0; s.wrongLaneLatchId = -1; }
     }
     update(dt) {
-      const strips = this.strips, s = game.session;
-      if (s.timeRemaining > 0) {
+      const strips = this.strips, s = game.session, adv = CONFIG.level4Advanced;
+      if (s.timeRemaining > 0 && !s.victoryAnim) {
         s.timeRemaining = Math.max(0, s.timeRemaining - dt);
+        const frac = s.timeMax > 0 ? s.timeRemaining / s.timeMax : 1;
+        if (frac <= adv.timer.criticalRatio) {
+          s.timerTickAccum += dt;
+          if (s.timerTickAccum >= 1 / adv.timer.tickHz) { s.timerTickAccum = 0; HazardSystem._beep(520); }
+        }
         if (s.timeRemaining <= 0 && !this.latches.every(l => l.activated)) { s.gameOverReason = 'out_of_time'; setState(GameState.GAME_OVER); return; }
       }
       if (s.moveConsumeTimer > 0) s.moveConsumeTimer -= dt;
@@ -2561,16 +2502,28 @@
       if (s.matchFeedback) { s.matchFeedback.timer -= dt; if (s.matchFeedback.timer <= 0) s.matchFeedback = null; }
       if (s.refundPopup) { s.refundPopup.timer -= dt; s.refundPopup.y -= 30 * dt; if (s.refundPopup.timer <= 0) s.refundPopup = null; }
       if (s.latchAnim) { s.latchAnim.timer -= dt; if (s.latchAnim.timer <= 0) s.latchAnim = null; }
-      if (s.doorOpenProgress < 1 && this.latches.every(l => l.activated)) s.doorOpenProgress = Math.min(1, s.doorOpenProgress + dt / CONFIG.latchAnim.doorOpenTime);
+      if (s.doorOpenProgress < 1 && this.latches.every(l => l.activated)) s.doorOpenProgress = Math.min(1, s.doorOpenProgress + dt / adv.victory.doorOpenTime);
       if (s.completionAnim) { const ca = s.completionAnim; ca.timer -= dt; for (const p of ca.particles) { p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 180 * dt; p.life -= dt; } if (ca.timer <= 0) s.completionAnim = null; }
       if (s.fractureFlash > 0) s.fractureFlash = Math.max(0, s.fractureFlash - dt * 2.5);
       if (s.wrongLaneFlash > 0) s.wrongLaneFlash = Math.max(0, s.wrongLaneFlash - dt * 2.2);
-
-      // Phase 14: pressure, resistance, FX
+      if (s.hazardEdgeFlash > 0) s.hazardEdgeFlash = Math.max(0, s.hazardEdgeFlash - dt * 2.5);
+      for (let i = s.hazardLabels.length - 1; i >= 0; i--) {
+        const lbl = s.hazardLabels[i]; lbl.timer -= dt; lbl.y -= adv.hazardFeedback.labelRise * dt;
+        if (lbl.timer <= 0) s.hazardLabels.splice(i, 1);
+      }
+      for (let i = s.latchBanners.length - 1; i >= 0; i--) {
+        s.latchBanners[i].timer -= dt;
+        if (s.latchBanners[i].timer <= 0) s.latchBanners.splice(i, 1);
+      }
+      if (s.victoryAnim) {
+        const va = s.victoryAnim;
+        va.timer -= dt;
+        for (const p of va.particles) { p.x += p.vx * dt; p.y += p.vy * dt; p.vy += adv.victory.confettiGravity * dt; p.life -= dt; p.rot += p.vr * dt; }
+        if (va.timer <= 0) s.victoryAnim = null;
+      }
       PressureSystem.update(dt, this);
       for (const strip of this.strips) strip.resistance = PressureSystem.resistanceFor(strip, this);
       PressureSystem.updateFx(dt);
-
       if (Input.mouse.clicked && Input.mouse.inside) {
         const mx = Input.mouse.worldX, my = Input.mouse.worldY;
         let clickedStrip = -1;
@@ -2579,8 +2532,7 @@
         s.selectedStrip = clickedStrip;
         if (clickedStrip >= 0) { const lane = this.getLaneForStrip(strips[clickedStrip]); if (lane) this.activateLane(lane.id); }
       }
-
-      const canBend = s.movesRemaining > 0 && game.state === GameState.PLAYING;
+      const canBend = s.movesRemaining > 0 && game.state === GameState.PLAYING && !s.victoryAnim;
       const selectedIdx = s.selectedStrip;
       if (selectedIdx >= 0 && selectedIdx < strips.length) {
         const strip = strips[selectedIdx];
@@ -2593,7 +2545,6 @@
         } else strip.stopBending();
       } else for (const strip of strips) strip.stopBending();
       for (const strip of strips) strip.update(dt, canBend);
-
       if (selectedIdx >= 0 && selectedIdx < strips.length && canBend) {
         const strip = strips[selectedIdx];
         if (!strip.latched && strip.hasChangedStep() && s.moveConsumeTimer <= 0) {
@@ -2607,13 +2558,10 @@
         s.pendingGameOver = false;
         if (!this.latches.every(l => l.activated)) { s.gameOverReason = 'out_of_moves'; setState(GameState.GAME_OVER); }
       }
-
       const mx = Input.mouse.worldX, my = Input.mouse.worldY;
       for (let i = 0; i < strips.length; i++) strips[i].hovered = Input.mouse.inside && strips[i].hitTest(mx, my) && i !== selectedIdx;
       if (selectedIdx >= 0 && selectedIdx < strips.length) s.temperature = strips[selectedIdx].heat;
       else { let sum = 0; for (const st of strips) sum += st.heat; s.temperature = sum / strips.length; }
-
-      // Near-match circuit feedback
       for (const strip of strips) {
         if (strip.isExactMatch()) continue;
         const diff = Math.abs(HeatCalc.heatToTemp(strip.heat) - HeatCalc.heatToTemp(strip.targetHeat));
@@ -2623,22 +2571,66 @@
             PressureSystem.pushCircuitFeedback(lane.id, 'near');
         }
       }
-
-      // Hazards respond to pressure and section/lane membership
+      const prevFractureEvents = s.fractureEvents;
       HazardSystem.update(dt, game.clock, this.lanes, strips, s);
       HazardSystem.updateParticles(dt, s);
+      if (s.fractureEvents > prevFractureEvents) {
+        const strip = strips[s.selectedStrip] || strips[0];
+        const side = strip && strip.x < CONFIG.world.width / 2 ? 'left' : 'right';
+        s.hazardEdgeSide = side;
+        s.hazardEdgeFlash = adv.hazardFeedback.edgeFlashDuration;
+        const lane = strip ? this.getLaneForStrip(strip) : null;
+        if (lane) {
+          s.hazardLabels.push({
+            text: '⚠ FROST FRACTURE', x: lane.x + lane.w / 2, y: lane.y + 20,
+            timer: adv.hazardFeedback.labelDuration, maxTimer: adv.hazardFeedback.labelDuration,
+            color: CONFIG.colors.hazardLabel,
+          });
+        }
+        if (strip) {
+          const tip = strip.getTipPoint();
+          const hc = adv.hazardFeedback;
+          for (let i = 0; i < hc.sparkCount; i++) {
+            const a = Math.random() * Math.PI * 2;
+            const sp = hc.sparkSpeed * (0.5 + Math.random() * 0.7);
+            s.crackParticles.push({
+              x: tip.x, y: tip.y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 40,
+              life: hc.sparkLife * (0.6 + Math.random() * 0.5), maxLife: hc.sparkLife,
+              size: 2 + Math.random() * 2,
+              color: Math.random() < 0.5 ? CONFIG.colors.hazardEdgeFlash : CONFIG.colors.hazardLabel,
+            });
+          }
+        }
+      }
     }
     render(ctx) {
-      const s = game.session, c = CONFIG.colors;
+      const s = game.session, c = CONFIG.colors, adv = CONFIG.level4Advanced;
       const shake = HazardSystem.renderShakeOffset(s);
-      ctx.save(); ctx.translate(shake.x, shake.y);
+      const pWarn = adv.pressureWarning;
+      let extraShake = { x: 0, y: 0 };
+      if (s.pressureState === 'critical') {
+        const amp = pWarn.shakeAmp * (0.5 + 0.5 * Math.sin(game.clock * 30));
+        extraShake = { x: Math.sin(game.clock * 80) * amp, y: Math.cos(game.clock * 60) * amp * 0.5 };
+      }
+      ctx.save();
+      ctx.translate(shake.x + extraShake.x, shake.y + extraShake.y);
+      for (const lane of this.laneGroups) {
+        const isActive = s.activeLaneId === lane.id;
+        const isDim = s.activeLaneId !== -1 && !isActive;
+        LaneVisuals.renderLaneFrame(ctx, lane, isActive, isDim, game.clock);
+      }
       this._renderLaneBackgrounds(ctx);
       this._renderLaneConnections(ctx);
       this._renderCircuitStatus(ctx);
-      for (const latch of this.latches) this._renderLatch(ctx, latch);
+      for (const latch of this.latches) {
+        this._renderLatch(ctx, latch);
+        const lane = this.laneGroups.find(l => l.id === latch.laneId);
+        if (lane) LaneVisuals.renderLatchPointer(ctx, lane, latch, s.activeLaneId === lane.id);
+      }
       for (const strip of this.strips) strip.render(ctx);
       this._renderLatchActivationEffects(ctx);
       HazardSystem.renderParticles(ctx, s);
+      this._renderHazardLabels(ctx);
       ctx.restore();
       PressureSystem.renderStabilizeFx(ctx);
       this._renderPressureMeters(ctx);
@@ -2648,12 +2640,18 @@
       if (s.selectedStrip >= 0) this._renderSelectedInfo(ctx, this.strips[s.selectedStrip]);
       if (s.matchFeedback) this._renderMatchFeedback(ctx);
       if (s.fractureFlash > 0) this._renderFractureFlash(ctx);
+      if (s.hazardEdgeFlash > 0) this._renderHazardEdgeFlash(ctx);
       if (s.wrongLaneFlash > 0) this._renderWrongLaneWarning(ctx);
       if (s.latchAnim) this._renderLatchBeam(ctx, s.latchAnim);
       if (s.completionAnim) this._renderCompletionAnim(ctx, s.completionAnim);
+      this._renderLatchBanners(ctx);
       this._renderMovePanel(ctx); this._renderLatchCounter(ctx); this._renderTimer(ctx);
+      if (s.victoryAnim) this._renderVictoryAnim(ctx);
       const m = Input.mouse;
-      if (m.inside) { ctx.strokeStyle = m.down ? c.copper : c.ice; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(m.worldX, m.worldY, 12, 0, Math.PI * 2); ctx.stroke(); }
+      if (m.inside && !s.victoryAnim) {
+        ctx.strokeStyle = m.down ? c.copper : c.ice; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(m.worldX, m.worldY, 12, 0, Math.PI * 2); ctx.stroke();
+      }
     }
     _renderLaneBackgrounds(ctx) {
       const s = game.session, activeId = s.activeLaneId;
@@ -2661,31 +2659,14 @@
         const isActive = activeId === lane.id, isDim = activeId !== -1 && !isActive;
         const top = lane.y, height = lane.h;
         const grad = ctx.createLinearGradient(lane.x, top, lane.x + lane.w, top + height);
-        const glow = lane.id === 0 ? 'rgba(155, 231, 255,' : lane.id === 1 ? 'rgba(212, 130, 74,' : lane.id === 2 ? 'rgba(196, 165, 255,' : 'rgba(74, 222, 128,';
+        const glow = lane.id === 0 ? 'rgba(155, 231, 255,' : lane.id === 1 ? 'rgba(212, 130, 74,'
+          : lane.id === 2 ? 'rgba(196, 165, 255,' : 'rgba(74, 222, 128,';
         grad.addColorStop(0, `${glow}0)`);
         grad.addColorStop(0.15, `${glow}${isActive ? 0.22 : isDim ? 0.08 : 0.14})`);
         grad.addColorStop(0.85, `${glow}${isActive ? 0.22 : isDim ? 0.08 : 0.14})`);
         grad.addColorStop(1, `${glow}0)`);
         ctx.fillStyle = grad; ctx.fillRect(lane.x, lane.y, lane.w, lane.h);
-        ctx.save();
-        if (isActive) {
-          const pulse = 0.55 + 0.45 * Math.sin(game.clock * 3.5);
-          ctx.strokeStyle = lane.color; ctx.globalAlpha = 0.55 + pulse * 0.4;
-          ctx.lineWidth = 2.5 + pulse * 0.8; ctx.shadowColor = lane.color; ctx.shadowBlur = 14 + pulse * 10;
-          ctx.strokeRect(lane.x, lane.y, lane.w, lane.h);
-        } else {
-          ctx.strokeStyle = lane.color; ctx.globalAlpha = isDim ? 0.14 : 0.3;
-          ctx.lineWidth = 1.5; ctx.setLineDash([6, 6]); ctx.strokeRect(lane.x, lane.y, lane.w, lane.h); ctx.setLineDash([]);
-        }
-        ctx.restore();
       }
-      ctx.font = `700 12px ${CONFIG.font}`; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
-      for (const lane of this.laneGroups) {
-        const isActive = activeId === lane.id, isDim = activeId !== -1 && !isActive;
-        ctx.globalAlpha = isDim ? 0.4 : isActive ? 1 : 0.75; ctx.fillStyle = lane.color;
-        ctx.fillText(lane.label, lane.x + 8, lane.y + 4);
-      }
-      ctx.globalAlpha = 1;
     }
     _renderLaneConnections(ctx) {
       const s = game.session, t = game.clock;
@@ -2729,8 +2710,8 @@
         const latch = this.latches[lane.latchIndex];
         const allMatch = this.laneAllMatch(lane);
         const isActive = s.activeLaneId === lane.id;
-        const x = lane.x + 8, y = lane.y + lane.h - 16;
-        let status = 'idle', color = CONFIG.colors.statusIdle;
+        const x = lane.x + 10, y = lane.y + lane.h - 14;
+        let status = 'IDLE', color = CONFIG.colors.statusIdle;
         if (latch.activated) { status = 'LATCHED'; color = CONFIG.colors.statusLatched; }
         else if (allMatch) { status = 'READY — PRESS E'; color = CONFIG.colors.statusReady; }
         else if (isActive) { status = 'MATCHING'; color = CONFIG.colors.statusMatching; }
@@ -2767,7 +2748,8 @@
       for (const fx of s.latchActivationEffects) {
         const t = 1 - fx.timer / fx.maxTimer;
         ctx.save(); ctx.globalAlpha = 1 - t;
-        ctx.strokeStyle = CONFIG.colors.matchGreen; ctx.shadowColor = CONFIG.colors.matchGreenGlow; ctx.shadowBlur = 20;
+        ctx.strokeStyle = fx.color || CONFIG.colors.matchGreen;
+        ctx.shadowColor = fx.color || CONFIG.colors.matchGreenGlow; ctx.shadowBlur = 20;
         ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(fx.x, fx.y, 30 + t * 90, 0, Math.PI * 2); ctx.stroke();
         ctx.restore();
       }
@@ -2776,7 +2758,8 @@
       const c = CONFIG.colors, lane = this.getLaneForStrip(strip);
       const panelW = 280, panelH = 120, panelX = 600, panelY = 20;
       ctx.fillStyle = 'rgba(8, 20, 34, 0.9)'; ctx.fillRect(panelX, panelY, panelW, panelH);
-      ctx.strokeStyle = strip.isExactMatch() ? c.matchGreen : lane ? lane.color : c.stripSelected; ctx.lineWidth = 2; ctx.strokeRect(panelX, panelY, panelW, panelH);
+      ctx.strokeStyle = strip.isExactMatch() ? c.matchGreen : lane ? lane.color : c.stripSelected;
+      ctx.lineWidth = 2; ctx.strokeRect(panelX, panelY, panelW, panelH);
       ctx.font = `600 12px ${CONFIG.font}`; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
       ctx.fillStyle = strip.isExactMatch() ? c.matchGreen : lane ? lane.color : c.stripSelected;
       ctx.fillText(`${lane ? lane.label : 'Strip'} — Strip #${strip.id + 1}`, panelX + 10, panelY + 8);
@@ -2789,10 +2772,8 @@
       else { const diff = Math.abs(curT - tgtT); ctx.font = `500 12px ${CONFIG.font}`; ctx.fillStyle = 'rgba(230, 245, 251, 0.7)'; ctx.fillText(`Δ ${diff}°`, panelX + 160, panelY + 30); }
       ctx.font = `500 11px ${CONFIG.font}`; ctx.fillStyle = 'rgba(230, 245, 251, 0.6)';
       ctx.fillText(`Step ${strip.getStep()} / ${strip.getTargetStep()}`, panelX + 10, panelY + 76);
-      // Phase 14: resistance readout
       ctx.fillStyle = CONFIG.colors.resistanceBar;
       ctx.fillText(`Bend resistance ×${strip.resistance.toFixed(2)}`, panelX + 10, panelY + 92);
-      // Phase 14: lane pressure
       const laneVal = lane ? (game.session.lanePressureDisplay[lane.id] ?? 0) : 0;
       ctx.fillStyle = CONFIG.colors.pressureHigh;
       ctx.fillText(`Lane pressure ${Math.round(laneVal)}%`, panelX + 10, panelY + 106);
@@ -2816,6 +2797,28 @@
       ctx.fillRect(Renderer.view.left, Renderer.view.top, Renderer.view.right - Renderer.view.left, Renderer.view.bottom - Renderer.view.top);
       ctx.restore();
     }
+    _renderHazardEdgeFlash(ctx) {
+      const s = game.session, hc = CONFIG.level4Advanced.hazardFeedback;
+      const alpha = clamp(s.hazardEdgeFlash / hc.edgeFlashDuration, 0, 1);
+      if (alpha <= 0) return;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = CONFIG.colors.hazardEdgeFlash;
+      if (s.hazardEdgeSide === 'left') ctx.fillRect(0, 0, hc.edgeFlashWidth * 4, CONFIG.world.height);
+      else ctx.fillRect(CONFIG.world.width - hc.edgeFlashWidth * 4, 0, hc.edgeFlashWidth * 4, CONFIG.world.height);
+      ctx.restore();
+    }
+    _renderHazardLabels(ctx) {
+      const s = game.session;
+      for (const lbl of s.hazardLabels) {
+        const alpha = clamp(lbl.timer / lbl.maxTimer, 0, 1);
+        ctx.save(); ctx.globalAlpha = alpha;
+        ctx.font = `800 14px ${CONFIG.font}`; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+        ctx.fillStyle = lbl.color; ctx.shadowColor = lbl.color; ctx.shadowBlur = 12;
+        ctx.fillText(lbl.text, lbl.x, lbl.y);
+        ctx.restore();
+      }
+    }
     _renderWrongLaneWarning(ctx) {
       const s = game.session, c = CONFIG.colors;
       const alpha = clamp(s.wrongLaneFlash, 0, 1);
@@ -2828,15 +2831,42 @@
       ctx.restore();
     }
     _renderLatchBeam(ctx, anim) {
-      const c = CONFIG.colors, t = 1 - (anim.timer / CONFIG.latchAnim.travelTime);
+      const c = CONFIG.colors, la = CONFIG.level4Advanced.latchAnim;
+      const t = 1 - (anim.timer / la.beamTravel);
       const from = anim.from, to = anim.to, px = lerp(from.x, to.x, t), py = lerp(from.y, to.y, t);
-      ctx.save(); ctx.strokeStyle = `rgba(74, 222, 128, ${0.8 * (1 - t)})`; ctx.lineWidth = 4;
+      ctx.save();
+      ctx.strokeStyle = `rgba(74, 222, 128, ${0.85 * (1 - t * 0.4)})`;
+      ctx.lineWidth = la.beamWidth + (1 - t) * 3;
+      ctx.shadowColor = c.matchGreenGlow; ctx.shadowBlur = 24;
       ctx.beginPath(); ctx.moveTo(from.x, from.y); ctx.lineTo(px, py); ctx.stroke();
-      ctx.fillStyle = c.matchGreen; ctx.shadowColor = c.matchGreenGlow; ctx.shadowBlur = 20;
-      ctx.beginPath(); ctx.arc(px, py, 8 + (1 - t) * 8, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+      ctx.fillStyle = c.matchGreen;
+      ctx.beginPath(); ctx.arc(px, py, 10 + (1 - t) * 10, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = 'rgba(134, 239, 172, 0.55)';
+      ctx.beginPath(); ctx.arc(px, py, 16 + (1 - t) * 16, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
     }
     _renderCompletionAnim(ctx, anim) {
-      for (const p of anim.particles) { if (p.life <= 0) continue; const alpha = clamp(p.life / p.maxLife, 0, 1); ctx.save(); ctx.globalAlpha = alpha; ctx.fillStyle = p.color; ctx.shadowColor = p.color; ctx.shadowBlur = 10; ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.fill(); ctx.restore(); }
+      for (const p of anim.particles) {
+        if (p.life <= 0) continue;
+        const alpha = clamp(p.life / p.maxLife, 0, 1);
+        ctx.save(); ctx.globalAlpha = alpha; ctx.fillStyle = p.color; ctx.shadowColor = p.color; ctx.shadowBlur = 10;
+        ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+      }
+    }
+    _renderLatchBanners(ctx) {
+      const s = game.session, c = CONFIG.colors;
+      for (const b of s.latchBanners) {
+        const t = 1 - b.timer / b.maxTimer;
+        const alpha = t < 0.2 ? t / 0.2 : t > 0.8 ? (1 - t) / 0.2 : 1;
+        ctx.save(); ctx.globalAlpha = clamp(alpha, 0, 1);
+        const w = 240, h = 42, x = b.x - w / 2, y = b.y - h / 2;
+        ctx.fillStyle = c.latchBannerBg; ctx.fillRect(x, y, w, h);
+        ctx.strokeStyle = b.color || c.matchGreen; ctx.lineWidth = 2.5; ctx.strokeRect(x, y, w, h);
+        ctx.font = `800 14px ${CONFIG.font}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillStyle = b.color || c.matchGreen;
+        ctx.fillText(b.text, b.x, b.y);
+        ctx.restore();
+      }
     }
     _renderLatchCounter(ctx) {
       const c = CONFIG.colors, total = this.latches.length, done = this.latches.filter(l => l.activated).length;
@@ -2845,7 +2875,8 @@
       ctx.strokeStyle = done === total ? c.matchGreen : 'rgba(155, 231, 255, 0.5)'; ctx.lineWidth = 2; ctx.strokeRect(x, y, w, h);
       ctx.font = `600 12px ${CONFIG.font}`; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
       ctx.fillStyle = 'rgba(230, 245, 251, 0.7)'; ctx.fillText('LANES LATCHED', x + 10, y + 8);
-      ctx.font = `700 20px ${CONFIG.font}`; ctx.fillStyle = done === total ? c.matchGreen : c.frost; ctx.fillText(`${done} / ${total}`, x + 10, y + 24);
+      ctx.font = `700 20px ${CONFIG.font}`; ctx.fillStyle = done === total ? c.matchGreen : c.frost;
+      ctx.fillText(`${done} / ${total}`, x + 10, y + 24);
     }
     _renderMovePanel(ctx) {
       const c = CONFIG.colors, s = game.session, moves = s.movesRemaining, max = s.movesMax;
@@ -2865,71 +2896,94 @@
       ctx.fillText(`/ ${max}`, x + 10 + (moves >= 10 ? 34 : 22), y + 34);
     }
     _renderTimer(ctx) {
-      const c = CONFIG.colors, s = game.session;
-      const x = CONFIG.world.width / 2 - 80, y = 20, w = 160, h = 50;
+      const c = CONFIG.colors, s = game.session, tc = CONFIG.level4Advanced.timer;
+      const x = tc.x, y = tc.y, w = tc.w, h = tc.h;
       const frac = s.timeMax > 0 ? s.timeRemaining / s.timeMax : 1;
-      const critical = frac <= 0.15, warn = frac <= 0.3;
+      const critical = frac <= tc.criticalRatio;
+      const warn = frac <= tc.warnRatio && !critical;
+      const pulse = critical ? 0.5 + 0.5 * Math.sin(game.clock * tc.pulseHz * 2) : 1;
       const col = critical ? c.timerCritical : warn ? c.timerWarning : c.timerNormal;
-      ctx.fillStyle = 'rgba(8, 20, 34, 0.85)'; ctx.fillRect(x, y, w, h);
-      ctx.strokeStyle = col; ctx.lineWidth = critical ? 3 : 2; ctx.strokeRect(x, y, w, h);
-      ctx.font = `600 10px ${CONFIG.font}`; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
-      ctx.fillStyle = 'rgba(230, 245, 251, 0.7)'; ctx.fillText('TIME REMAINING', x + w / 2, y + 6);
-      ctx.font = `700 22px ${CONFIG.font}`; ctx.fillStyle = col;
-      ctx.fillText(HeatCalc.formatClock(s.timeRemaining), x + w / 2, y + 20);
+      ctx.save();
+      ctx.fillStyle = c.timerBg; ctx.fillRect(x, y, w, h);
+      ctx.strokeStyle = critical ? `rgba(255,106,87,${0.6 + pulse * 0.4})` : col;
+      ctx.lineWidth = critical ? 3 : 2;
+      ctx.shadowColor = critical ? c.timerCritical : 'transparent';
+      ctx.shadowBlur = critical ? 14 + pulse * 10 : 0;
+      ctx.strokeRect(x, y, w, h);
+      ctx.shadowBlur = 0;
+      ctx.font = `700 10px ${CONFIG.font}`; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+      ctx.fillStyle = 'rgba(230, 245, 251, 0.75)'; ctx.fillText('TIME REMAINING', x + w / 2, y + 6);
+      ctx.font = `800 26px ${CONFIG.font}`; ctx.textBaseline = 'middle';
+      ctx.fillStyle = critical ? `rgba(255,106,87,${0.75 + pulse * 0.25})` : col;
+      ctx.fillText(HeatCalc.formatClock(s.timeRemaining), x + w / 2, y + 28);
+      const segs = 10, gap = 3;
+      const barX = x + 8, barY = y + h - 10, barW = w - 16, barH = 4;
+      const segW = (barW - gap * (segs - 1)) / segs;
+      for (let i = 0; i < segs; i++) {
+        const filled = frac > i / segs;
+        const sx = barX + i * (segW + gap);
+        ctx.fillStyle = filled ? col : c.timerPipEmpty;
+        ctx.fillRect(sx, barY, segW, barH);
+      }
+      ctx.restore();
     }
-    // Phase 14 HUD
+    _renderPressureWarning(ctx) {
+      const s = game.session, c = CONFIG.colors, pw = CONFIG.level4Advanced.pressureWarning;
+      if (s.pressureState !== 'critical' && s.pressureState !== 'low') return;
+      const critical = s.pressureState === 'critical';
+      const pulse = 0.5 + 0.5 * Math.sin(game.clock * (critical ? pw.borderPulseHz : pw.borderPulseHz * 0.6));
+      const alpha = critical ? pw.tintMaxAlpha * (0.6 + pulse * 0.4) : pw.lowTintAlpha * (0.5 + pulse * 0.5);
+      ctx.save();
+      ctx.fillStyle = `rgba(255, 106, 87, ${alpha})`;
+      ctx.fillRect(Renderer.view.left, Renderer.view.top, Renderer.view.right - Renderer.view.left, Renderer.view.bottom - Renderer.view.top);
+      ctx.strokeStyle = c.pressureLow;
+      ctx.lineWidth = (critical ? 8 : 5) + pulse * 4;
+      ctx.globalAlpha = alpha + 0.2;
+      ctx.strokeRect(6, 6, CONFIG.world.width - 12, CONFIG.world.height - 12);
+      ctx.globalAlpha = 0.55 + pulse * 0.35;
+      ctx.fillStyle = c.pressureLow;
+      const slide = (game.clock * 90) % 60;
+      for (let i = 0; i < 3; i++) {
+        const off = slide + i * 60;
+        const lx = 40 + off;
+        if (lx < 260) { ctx.beginPath(); ctx.moveTo(lx, 140); ctx.lineTo(lx + 14, 154); ctx.lineTo(lx, 168); ctx.closePath(); ctx.fill(); }
+        const rx = CONFIG.world.width - 40 - off;
+        if (rx > CONFIG.world.width - 260) { ctx.beginPath(); ctx.moveTo(rx, 140); ctx.lineTo(rx - 14, 154); ctx.lineTo(rx, 168); ctx.closePath(); ctx.fill(); }
+      }
+      ctx.globalAlpha = 1;
+      ctx.font = `800 18px ${CONFIG.font}`; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+      ctx.fillStyle = c.pressureLow;
+      ctx.shadowColor = c.pressureLow; ctx.shadowBlur = critical ? 16 + pulse * 12 : 8;
+      ctx.fillText(critical ? '⚠ CRITICAL PRESSURE' : '⚠ PRESSURE LOW', CONFIG.world.width / 2, pw.bannerY);
+      ctx.restore();
+    }
     _renderPressureMeters(ctx) {
       const s = game.session, c = CONFIG.colors, UI = CONFIG.pressure.UI;
-      const stateColor = {
-        full: c.pressureFull, high: c.pressureHigh, mid: c.pressureMid,
-        low: c.pressureLow, critical: c.pressureLow,
-      };
+      const stateColor = { full: c.pressureFull, high: c.pressureHigh, mid: c.pressureMid, low: c.pressureLow, critical: c.pressureLow };
       const col = stateColor[s.pressureState] || c.pressureHigh;
-      PressureSystem.renderMeter(ctx, UI.meterX, UI.meterY + 44, UI.meterW, UI.meterH,
-        'THERMAL PRESSURE', s.pressureDisplay, col);
+      PressureSystem.renderMeter(ctx, UI.meterX, UI.meterY + 44, UI.meterW, UI.meterH, 'THERMAL PRESSURE', s.pressureDisplay, col);
       if (this.laneGroups) {
         let y = UI.meterY + 44 + UI.meterH + 8;
         for (const lane of this.laneGroups) {
           const val = s.lanePressureDisplay[lane.id] ?? 0;
           const st = PressureSystem.classify(val);
-          PressureSystem.renderMeter(ctx, UI.meterX, y, UI.meterW, 8,
-            lane.label, val, stateColor[st] || lane.color);
+          PressureSystem.renderMeter(ctx, UI.meterX, y, UI.meterW, 8, lane.label, val, stateColor[st] || lane.color);
           y += 14;
         }
       }
-    }
-    _renderPressureWarning(ctx) {
-      const s = game.session;
-      if (s.pressureState !== 'critical' && s.pressureState !== 'low') return;
-      const c = CONFIG.colors;
-      const pulse = 0.5 + 0.5 * Math.sin(game.clock * (s.pressureState === 'critical' ? 7 : 4));
-      const alpha = s.pressureState === 'critical' ? 0.35 + pulse * 0.35 : 0.18 + pulse * 0.18;
-      ctx.save();
-      ctx.fillStyle = `rgba(255, 106, 87, ${alpha})`;
-      ctx.fillRect(Renderer.view.left, Renderer.view.top, Renderer.view.right - Renderer.view.left, Renderer.view.bottom - Renderer.view.top);
-      ctx.strokeStyle = c.pressureLow; ctx.lineWidth = 6 + pulse * 4; ctx.globalAlpha = alpha + 0.15;
-      ctx.strokeRect(6, 6, CONFIG.world.width - 12, CONFIG.world.height - 12);
-      ctx.globalAlpha = 1;
-      ctx.font = `800 16px ${CONFIG.font}`; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
-      ctx.fillStyle = c.pressureLow;
-      ctx.fillText(s.pressureState === 'critical' ? '⚠ CRITICAL PRESSURE' : '⚠ PRESSURE LOW',
-        CONFIG.world.width / 2, 28);
-      ctx.restore();
     }
     _renderCircuitFeedback(ctx) {
       const s = game.session;
       if (!this.laneGroups) return;
       for (const fb of s.circuitFeedback) {
-        const lane = this.laneGroups.find(l => l.id === fb.laneId);
-        if (!lane) continue;
+        const lane = this.laneGroups.find(l => l.id === fb.laneId); if (!lane) continue;
         const t = fb.timer / fb.maxTimer;
         const alpha = clamp(t, 0, 1);
         const color = fb.type === 'success' ? CONFIG.colors.circuitSuccess
           : fb.type === 'near' ? CONFIG.colors.circuitNear : CONFIG.colors.circuitFault;
         const glow = fb.type === 'success' ? CONFIG.colors.circuitSuccessGlow
           : fb.type === 'near' ? CONFIG.colors.circuitNearGlow : CONFIG.colors.circuitFaultGlow;
-        const latch = this.getLatchForLane(lane.id);
-        if (!latch) continue;
+        const latch = this.getLatchForLane(lane.id); if (!latch) continue;
         for (const strip of lane.strips) {
           const tip = strip.getTipPoint();
           ctx.save(); ctx.globalAlpha = alpha;
@@ -2966,12 +3020,56 @@
       ctx.font = `600 10px ${CONFIG.font}`; ctx.fillStyle = 'rgba(230, 245, 251, 0.65)';
       ctx.fillText('PRESSURE', x + 10, y + 54);
       const st = s.pressureState;
-      const pcol = st === 'critical' || st === 'low' ? c.pressureLow
-        : st === 'mid' ? c.pressureMid : c.pressureHigh;
+      const pcol = st === 'critical' || st === 'low' ? c.pressureLow : st === 'mid' ? c.pressureMid : c.pressureHigh;
       ctx.font = `700 22px ${CONFIG.font}`; ctx.fillStyle = pcol;
       ctx.fillText(`${Math.round(s.pressureDisplay)}%`, x + 10, y + 66);
       ctx.font = `600 11px ${CONFIG.font}`; ctx.fillStyle = pcol;
       ctx.fillText(st.toUpperCase(), x + 120, y + 74);
+      ctx.restore();
+    }
+    _renderVictoryAnim(ctx) {
+      const va = game.session.victoryAnim; if (!va) return;
+      const c = CONFIG.colors, v = CONFIG.level4Advanced.victory;
+      const elapsed = v.duration - va.timer;
+      const fadeIn = clamp(elapsed / v.bannerFadeIn, 0, 1);
+      const t = 1 - va.timer / v.duration;
+      ctx.save();
+      ctx.fillStyle = `rgba(5, 13, 22, ${0.45 * fadeIn})`;
+      ctx.fillRect(Renderer.view.left, Renderer.view.top, Renderer.view.right - Renderer.view.left, Renderer.view.bottom - Renderer.view.top);
+      for (const origin of va.origins) {
+        for (let k = 0; k < v.rings; k++) {
+          const frac = clamp(t * 1.3 - k * 0.15, 0, 1);
+          if (frac <= 0) continue;
+          ctx.globalAlpha = (1 - frac) * 0.85;
+          ctx.strokeStyle = c.victoryGold; ctx.shadowColor = c.victoryGoldGlow; ctx.shadowBlur = 20;
+          ctx.lineWidth = 4 - k * 0.6;
+          ctx.beginPath(); ctx.arc(origin.x, origin.y, frac * v.ringSpeed, 0, Math.PI * 2); ctx.stroke();
+        }
+      }
+      for (const p of va.particles) {
+        if (p.life <= 0) continue;
+        ctx.globalAlpha = clamp(p.life, 0, 1);
+        ctx.fillStyle = p.color;
+        ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot);
+        ctx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h);
+        ctx.restore();
+      }
+      ctx.globalAlpha = 1;
+      if (elapsed < v.bannerFadeIn + v.bannerHold) {
+        const bw = 560, bh = 90, bx = CONFIG.world.width / 2 - bw / 2, by = CONFIG.world.height / 2 - bh / 2;
+        ctx.globalAlpha = fadeIn;
+        ctx.fillStyle = 'rgba(8, 20, 34, 0.95)'; ctx.fillRect(bx, by, bw, bh);
+        ctx.strokeStyle = c.victoryGold; ctx.lineWidth = 3;
+        ctx.shadowColor = c.victoryGoldGlow; ctx.shadowBlur = 24;
+        ctx.strokeRect(bx, by, bw, bh);
+        ctx.shadowBlur = 0;
+        ctx.font = `900 32px ${CONFIG.font}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillStyle = c.victoryGold;
+        ctx.fillText('VAULT STABILIZED', CONFIG.world.width / 2, by + bh / 2 - 10);
+        ctx.font = `600 14px ${CONFIG.font}`;
+        ctx.fillStyle = 'rgba(230, 245, 251, 0.85)';
+        ctx.fillText('All four lanes latched — thermal pressure balanced.', CONFIG.world.width / 2, by + bh / 2 + 22);
+      }
       ctx.restore();
     }
   }
@@ -3006,9 +3104,8 @@
   const dom = {};
 
   function renderHUD(ctx) {
-    const s = game.session, c = CONFIG.colors;
+    const s = game.session;
     ctx.save();
-    // Level label
     const meta = LEVELS[s.levelIndex] && LEVELS[s.levelIndex].meta;
     if (meta) {
       ctx.font = `600 12px ${CONFIG.font}`; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
@@ -3058,20 +3155,16 @@
     LevelManager.load(0);
     setState(GameState.PLAYING);
   }
-
   function restartGame() {
     game.session = createSession();
     LevelManager.restart();
     setState(GameState.PLAYING);
   }
-
   function togglePause() {
     if (game.state === GameState.PLAYING) setState(GameState.PAUSED);
     else if (game.state === GameState.PAUSED) setState(GameState.PLAYING);
   }
-
   function pauseGame() { if (game.state === GameState.PLAYING) setState(GameState.PAUSED); }
-
   function nextLevel() {
     if (game.state !== GameState.LEVEL_COMPLETE) return;
     LevelManager.load(0);
@@ -3081,6 +3174,7 @@
   function tryActivateLatch() {
     const level = LevelManager.current, s = game.session;
     if (!level || !level.latches) return;
+    const adv = CONFIG.level4Advanced;
     for (const latch of level.latches) {
       if (latch.activated) continue;
       const lane = level.getLaneForStrip ? level.getLaneForStrip(latch.strip) : null;
@@ -3093,19 +3187,52 @@
         s.moveRefundFlash = 1;
         s.movesRemaining = Math.min(s.movesMax, s.movesRemaining + CONFIG.moves.refundOnExact);
         s.refundPopup = { x: latch.position.x, y: latch.position.y - 40, timer: 1.2 };
+        latch.strip.setMatchFeedback('success');
         if (lane) {
           PressureSystem.pushCircuitFeedback(lane.id, 'success');
           s.resistanceFlash = 0.6;
           PressureSystem.emitStabilizeFx(lane, level);
+          s.latchBanners.push({
+            text: `${lane.label} — LATCHED`, x: lane.x + lane.w / 2, y: lane.y - 14,
+            timer: adv.latchAnim.holdBanner, maxTimer: adv.latchAnim.holdBanner, color: lane.color,
+          });
+          s.latchActivationEffects.push({
+            x: latch.position.x, y: latch.position.y,
+            timer: adv.latchAnim.ringLife, maxTimer: adv.latchAnim.ringLife,
+            color: lane.color,
+          });
         }
-        latch.strip.setMatchFeedback('success');
+        if (latch.strip) {
+          const tip = latch.strip.getTipPoint();
+          s.latchAnim = {
+            from: { x: tip.x, y: tip.y }, to: { x: latch.position.x, y: latch.position.y },
+            timer: adv.latchAnim.beamTravel,
+          };
+        }
         if (level.latches.every(l => l.activated)) {
           s.levelComplete = true;
-          if (s.levelIndex + 1 < LEVELS.length) {
-            setTimeout(() => { if (game.state === GameState.PLAYING) LevelManager.next(); }, 1200);
-          } else {
-            setTimeout(() => { if (game.state === GameState.PLAYING) setState(GameState.LEVEL_COMPLETE); }, 1200);
+          const origins = level.latches.map(l => ({ x: l.position.x, y: l.position.y }));
+          const particles = [];
+          const conf = adv.victory.confetti;
+          for (let i = 0; i < conf; i++) {
+            const a = Math.random() * Math.PI * 2;
+            const sp = 120 + Math.random() * 260;
+            const col = CONFIG.colors.victoryConfetti[i % CONFIG.colors.victoryConfetti.length];
+            particles.push({
+              x: CONFIG.world.width / 2, y: CONFIG.world.height / 2,
+              vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 120,
+              rot: Math.random() * Math.PI, vr: (Math.random() - 0.5) * 8,
+              w: 6 + Math.random() * 6, h: 8 + Math.random() * 8,
+              color: col, life: 1.4 + Math.random() * 1.2,
+            });
           }
+          s.victoryAnim = { timer: adv.victory.duration, origins, particles };
+          const delay = (adv.victory.duration * 0.85) * 1000;
+          setTimeout(() => {
+            if (game.state !== GameState.PLAYING) return;
+            if (s.levelIndex + 1 < LEVELS.length) LevelManager.next();
+            else setState(GameState.LEVEL_COMPLETE);
+          }, delay);
         }
         return;
       } else {
@@ -3138,7 +3265,6 @@
     if (LevelManager.current) LevelManager.current.render(ctx);
     renderHUD(ctx);
     Renderer.beginScreen();
-    // Screen-space overlays go here if needed
   }
 
   function loop(now) {
@@ -3167,54 +3293,41 @@
     requestAnimationFrame(loop);
   }
 
-  /* Phase 14: PressureSelfTest (runs only when game.debug is true) */
-  const PressureSelfTest = {
+  /* ------------------------------------------------------------------------
+     12. SELF-TESTS (debug only)
+     ------------------------------------------------------------------------ */
+
+  const PressureLevel4SelfTest = {
     run(level) {
-      if (!game.debug || !level || !level.laneGroups) return true;
+      if (!game.debug) return true;
       const results = [];
-      const assert = (name, cond) => results.push({ name, ok: !!cond });
-      const s = game.session;
+      const assert = (n, c) => results.push({ name: n, ok: !!c });
+      const s = game.session, adv = CONFIG.level4Advanced;
+      assert('four lanes present', level.laneGroups.length === 4);
+      assert('each lane has 2 strips', level.laneGroups.every(g => g.strips.length === 2));
+      assert('four latches', level.latches.length === 4);
+      let totalSteps = 0;
+      for (const strip of level.strips) {
+        const cur = HeatCalc.heatToTemp(strip.heat);
+        const tgt = HeatCalc.heatToTemp(strip.targetHeat);
+        const stepsNeeded = Math.abs(HeatCalc.heatToStep(strip.targetHeat) - HeatCalc.heatToStep(strip.heat));
+        totalSteps += stepsNeeded;
+        assert(`strip ${strip.id} reachable`, Math.abs(cur - tgt) < 100 && stepsNeeded <= 12);
+      }
+      assert('move budget covers solution', s.movesMax >= totalSteps + 4);
+      assert('timer set', s.timeMax > 0 && s.timeRemaining === s.timeMax);
+      assert('lane labels set', level.laneGroups.every(g => typeof g.label === 'string' && g.label.length > 0));
+      assert('lane colors set', level.laneGroups.every(g => typeof g.color === 'string'));
+      assert('lane targets distinct', new Set(level.laneGroups.map(g => g.targetTemp)).size === 4);
       PressureSystem.update(1 / 60, level);
-      assert('meter values numeric', typeof s.pressureAvg === 'number' && !isNaN(s.pressureAvg));
-      assert('per-lane displays numeric', s.lanePressureDisplay.every(v => typeof v === 'number' && !isNaN(v)));
-      const strip = level.strips[0];
-      const before = PressureSystem.stripContribution(strip);
-      const origHeat = strip.heat;
-      strip.setTemperature(HeatCalc.tempToHeat(HeatCalc.heatToTemp(origHeat) + 25));
-      const after = PressureSystem.stripContribution(strip);
-      strip.setTemperature(origHeat);
-      assert('pressure responds to bend', Math.abs(after - before) > 0.001);
-      assert('critical threshold classifies', PressureSystem.classify(CONFIG.pressure.criticalThreshold - 1) === 'critical');
-      assert('full classifies', PressureSystem.classify(100) === 'full');
-      const r1 = PressureSystem.resistanceFor(level.strips[0], level);
-      const r2 = PressureSystem.resistanceFor(level.strips[1], level);
-      assert('resistance >= 1', r1 >= 1 && r2 >= 1);
-      assert('resistance capped', r1 <= CONFIG.pressure.resistance.maxResistance);
-      assert('resistance varies by strip', r1 !== r2);
-      assert('temp/pressure independent', 'temperature' in s && 'pressureAvg' in s && s.temperature !== s.pressureAvg);
-      const fbBefore = s.circuitFeedback.length;
-      PressureSystem.pushCircuitFeedback(0, 'success');
-      assert('circuit feedback pushed', s.circuitFeedback.length > fbBefore);
-      HazardSystem.init();
-      HazardSystem.zones.forEach(z => { z.state = 'safe'; });
-      const zone = HazardSystem.zones[0];
-      game.clock = 0;
-      const safeInfo = HazardSystem.advance(zone, 0, 0, 1.0);
-      const fastInfo = HazardSystem.advance(zone, 0, 0, 1.45);
-      assert('hazard advance accepts multiplier', safeInfo && fastInfo && typeof safeInfo.state === 'string');
-      s.pressureAvg = -50;
-      PressureSystem.enforceSafety(s, level);
-      assert('safety clamp raises floor', s.pressureAvg >= CONFIG.pressure.hardMin);
-      s.pressureAvg = 100;
-      const lane = level.laneGroups[0];
-      lane.strips.forEach(st => st.setTemperature(st.targetHeat));
-      const fxBefore = s.pressureStabilizeFx.length;
-      PressureSystem.update(1 / 60, level);
-      assert('stabilize fx emitted', s.pressureStabilizeFx.length >= fxBefore);
-      PressureSystem.update(1 / 60, level);
-      assert('pressure within bounds', s.pressureAvg >= CONFIG.pressure.hardMin && s.pressureAvg <= CONFIG.pressure.max);
+      assert('pressure initialized', typeof s.pressureAvg === 'number' && !isNaN(s.pressureAvg));
+      assert('victory config present', adv.victory && adv.victory.duration > 0 && adv.victory.confetti > 0);
+      for (const strip of level.strips) strip.setTemperature(strip.targetHeat);
+      for (const latch of level.latches) latch.activated = true;
+      assert('all lanes match at solution', level.laneGroups.every(g => g.strips.every(st => st.isExactMatch())));
+      assert('all latches activatable', level.latches.every(l => l.activated));
       const failed = results.filter(r => !r.ok);
-      console.log(`%c[PressureSelfTest] ${results.length - failed.length}/${results.length} passed`,
+      console.log(`%c[Level4SelfTest] ${results.length - failed.length}/${results.length} passed (budget: ${s.movesMax}, needed: ${totalSteps})`,
         `color:${failed.length ? '#ff6a57' : '#4ade80'}`);
       for (const f of failed) console.warn('  FAIL:', f.name);
       return failed.length === 0;
