@@ -1,6 +1,6 @@
 /* ==========================================================================
    Frost Valve: Bimetallic Simulation
-   Phase 16 + 17: Level 5 — Cryogenic Core (Final Reactor Hazard System)
+   Phase 16 + 17 + 18: Cryogenic Core + Final Reactor Hazards + Complete HUD
 
    File map
      1. CONFIG & constants
@@ -9,15 +9,17 @@
      4. Renderer
      5. Drawing helpers (BimetalStrip, HeatCalc, TutorialSystem)
      6. Environment
-     7. Hazard system (legacy Frost Fracture zones)
+     7. Hazard system (legacy — Levels 3 & 4)
      7b. Pressure system
      7c. Lane visuals
-     7d. Reactor hazard system (Phase 17)
-     8. Levels (base, registry, manager, 5 levels)
-     9. Scenes & HUD
-    10. Game flow
-    11. Main loop & boot
-    12. Self-tests
+     7d. Reactor hazard system (Phase 17 — Level 5)
+     7e. HUD system (Phase 18)
+     8. Levels (base, 5 levels)
+     9. Registry / Manager
+    10. Scenes
+    11. Game flow
+    12. Main loop & boot
+    13. Self-tests
    ========================================================================== */
 
 (() => {
@@ -370,11 +372,7 @@
      3. INPUT
      ------------------------------------------------------------------------ */
 
-  const dom = {
-    canvas: null,
-    overlay: null,
-    hud: null,
-  };
+  const dom = { canvas: null, overlay: null, hud: null };
 
   const Input = {
     keys: new Set(), pressed: new Set(),
@@ -667,7 +665,6 @@
     }
     hitTest(wx, wy) {
       const b = this._computeBounds(); const pad = 12;
-      // Include the label box (tip + ~90px right) so clicking the "Now/Target" label selects the strip
       const labelRight = b.maxX + 100;
       return wx >= b.minX - pad && wx <= labelRight && wy >= b.minY - pad && wy <= b.maxY + pad;
     }
@@ -1387,7 +1384,6 @@
       const avg = s.lanePressureTargets.length
         ? s.lanePressureTargets.reduce((a, b) => a + b, 0) / s.lanePressureTargets.length
         : 100;
-      // decay from the *current* average, then add stabilization gain
       const decayed = Math.max(cfg.safetyFloor, avg - cfg.decayPerSecond * dt);
       let recovery = 0;
       for (const lane of level.laneGroups) {
@@ -1737,7 +1733,7 @@
     },
 
     _collideAllStrips(dt, strips, session, level) {
-      const inset = CONFIG.level5.fracture ? 6 : 6;
+      const inset = 6;
       const fairness = this.fairness;
       const fractureCfg = level?.fracture || CONFIG.level5.fracture;
 
@@ -1787,7 +1783,7 @@
         return;
       }
       if (session.movesRemaining <= 0 && !session.levelComplete) {
-        const allDone = (level?.latches || []).every(l => l.activated);
+        const allDone = (game.currentLevel?.latches || []).every(l => l.activated);
         if (!allDone) {
           session.gameOverReason = 'out_of_moves';
           setState(GameState.GAME_OVER);
@@ -1957,9 +1953,7 @@
       if (session.timeMax <= 0) return;
       const ratio = session.timeRemaining / session.timeMax;
       const cfg = CONFIG.level5.timer;
-      if (ratio <= cfg.criticalRatio) {
-        this._beepCritical();
-      }
+      if (ratio <= cfg.criticalRatio) this._beepCritical();
     },
 
     renderCriticalTimer(ctx, session) {
@@ -1974,7 +1968,6 @@
       grad.addColorStop(0, 'rgba(255,58,90,0)');
       grad.addColorStop(1, `rgba(255,58,90,${0.18 + pulse * 0.18})`);
       ctx.fillStyle = grad; ctx.fillRect(0, 0, w, h);
-
       const bannerW = 360, bannerH = 46;
       const bx = (w - bannerW) / 2, bannerY = 34;
       ctx.fillStyle = 'rgba(8,20,34,0.92)'; ctx.fillRect(bx, bannerY, bannerW, bannerH);
@@ -1992,7 +1985,6 @@
       const pressure = session.pressureAvg ?? 100;
       const pNorm = clamp(1 - pressure / 100, 0, 1);
       const inst = session.reactorInstability;
-
       ctx.save();
       for (const r of inst.rings) {
         const alpha = clamp(r.life / r.maxLife, 0, 1) * (0.25 + pNorm * 0.35);
@@ -2002,7 +1994,6 @@
         ctx.beginPath(); ctx.arc(core.cx, core.cy, r.r, 0, Math.PI * 2); ctx.stroke();
       }
       ctx.shadowBlur = 0; ctx.globalAlpha = 1;
-
       const pulseHz = 1.8 * (1 + pNorm * 1.5);
       const pulse = 0.5 + 0.5 * Math.sin(game.clock * pulseHz * Math.PI * 2);
       const glowR = core.outerR * (0.95 + pulse * 0.08);
@@ -2016,17 +2007,14 @@
       grad.addColorStop(0.45, `${baseColor}${Math.round((0.28 + pNorm * 0.3) * 255).toString(16).padStart(2, '0')}`);
       grad.addColorStop(1, 'rgba(5,13,22,0)');
       ctx.fillStyle = grad; ctx.beginPath(); ctx.arc(core.cx, core.cy, glowR, 0, Math.PI * 2); ctx.fill();
-
       ctx.strokeStyle = baseColor; ctx.globalAlpha = 0.55 + pulse * 0.35;
       ctx.lineWidth = 3 + pNorm * 3;
       ctx.beginPath(); ctx.arc(core.cx, core.cy, core.innerR, 0, Math.PI * 2); ctx.stroke();
       ctx.globalAlpha = 1;
-
       ctx.fillStyle = this.colors.instabilityCore; ctx.globalAlpha = 0.7 + pulse * 0.3;
       ctx.shadowColor = baseColor; ctx.shadowBlur = 24 + pNorm * 30;
       ctx.beginPath(); ctx.arc(core.cx, core.cy, core.coreR * (0.85 + pulse * 0.1), 0, Math.PI * 2); ctx.fill();
       ctx.shadowBlur = 0; ctx.globalAlpha = 1;
-
       if (inst.glitchActive) {
         ctx.globalAlpha = 0.12; ctx.fillStyle = this.colors.instabilityCore;
         for (let y = core.cy - core.outerR; y < core.cy + core.outerR; y += 6) {
@@ -2071,6 +2059,656 @@
       const inst = session.reactorInstability;
       const t = inst.flutterPhase;
       return Math.sin(t * Math.PI * 2) * 3.4 + (Math.random() - 0.5) * 0.8;
+    },
+  };
+
+  /* ------------------------------------------------------------------------
+     7e. HUD SYSTEM (Phase 18)
+     ------------------------------------------------------------------------ */
+
+  const HUD = {
+    buttons: [],
+    buttonHitId: null,
+    hoverId: null,
+    _layout: null,
+
+    palette: {
+      bg: 'rgba(6, 16, 26, 0.86)',
+      bgSolid: 'rgba(6, 16, 26, 0.94)',
+      edge: 'rgba(155, 231, 255, 0.45)',
+      edgeActive: '#9be7ff',
+      text: '#e6f5fb',
+      textDim: 'rgba(230, 245, 251, 0.65)',
+      textFaint: 'rgba(230, 245, 251, 0.35)',
+      ice: '#9be7ff',
+      frost: '#e6f5fb',
+      copper: '#d4824a',
+      steel: '#8da2b3',
+      green: '#4ade80',
+      greenGlow: '#86efac',
+      amber: '#fbbf24',
+      amberGlow: '#fde68a',
+      red: '#ff6a57',
+      redGlow: '#ff9a8a',
+      critical: '#ff3a5a',
+      latchOn: '#4ade80',
+      latchOff: 'rgba(90, 106, 120, 0.55)',
+      pipOn: '#9be7ff',
+      pipDone: '#4ade80',
+      pipOff: 'rgba(63, 168, 201, 0.22)',
+      buttonBg: 'rgba(10, 26, 42, 0.92)',
+      buttonBgHover: 'rgba(20, 48, 74, 0.95)',
+      buttonEdge: 'rgba(155, 231, 255, 0.55)',
+      buttonEdgeHover: '#9be7ff',
+      buttonText: '#e6f5fb',
+    },
+
+    computeLayout() {
+      const W = Renderer.cssWidth;
+      const H = Renderer.cssHeight;
+      const s = clamp(Math.min(W / 1280, H / 720), 0.6, 1.35);
+      const pad = 14 * s;
+      const topH = 64 * s;
+      const bottomH = 70 * s;
+      const sideW = 250 * s;
+      const gap = 10 * s;
+
+      this._layout = {
+        s, pad, gap,
+        topBar: { x: pad, y: pad, w: W - pad * 2, h: topH },
+        leftPanel: { x: pad, y: pad + topH + gap, w: sideW, h: H - topH - bottomH - pad * 2 - gap * 2 },
+        bottomBar: { x: pad, y: H - pad - bottomH, w: W - pad * 2, h: bottomH },
+        rightPanel: { x: W - pad - sideW, y: pad + topH + gap, w: sideW, h: H - topH - bottomH - pad * 2 - gap * 2 },
+        buttons: [],
+      };
+
+      const btnW = 92 * s;
+      const btnH = 34 * s;
+      const btnGap = 8 * s;
+      const bx0 = W - pad - btnW;
+      const by = pad + (topH - btnH) / 2;
+      const defs = [
+        { id: 'pause',   label: 'PAUSE' },
+        { id: 'restart', label: 'RESTART' },
+        { id: 'menu',    label: 'MENU' },
+      ];
+      let i = 0;
+      for (const d of defs) {
+        const x = bx0 - i * (btnW + btnGap);
+        this._layout.buttons.push({ id: d.id, x, y: by, w: btnW, h: btnH, label: d.label });
+        i++;
+      }
+
+      const pipR = 6 * s;
+      const pipGap = 16 * s;
+      const pipsX0 = bx0 - defs.length * (btnW + btnGap) - 26 * s;
+      const pipsY = pad + topH / 2;
+      this._layout.pips = { x: pipsX0, y: pipsY, r: pipR, gap: pipGap };
+
+      return this._layout;
+    },
+
+    hitTestButton(worldX, worldY) {
+      const sx = worldX * Renderer.scale + Renderer.offsetX;
+      const sy = worldY * Renderer.scale + Renderer.offsetY;
+      const L = this._layout || this.computeLayout();
+      for (const b of L.buttons) {
+        if (sx >= b.x && sx <= b.x + b.w && sy >= b.y && sy <= b.y + b.h) return b.id;
+      }
+      return null;
+    },
+
+    onPointerMove(worldX, worldY) {
+      this.hoverId = this.hitTestButton(worldX, worldY);
+    },
+
+    onPointerDown(worldX, worldY) {
+      const id = this.hitTestButton(worldX, worldY);
+      if (!id) return false;
+      switch (id) {
+        case 'pause':
+          if (game.state === GameState.PLAYING) togglePause();
+          else if (game.state === GameState.PAUSED) togglePause();
+          return true;
+        case 'restart':
+          if (game.state === GameState.PLAYING || game.state === GameState.PAUSED || game.state === GameState.GAME_OVER || game.state === GameState.LEVEL_COMPLETE) restartGame();
+          return true;
+        case 'menu':
+          goToMenu();
+          return true;
+      }
+      return false;
+    },
+
+    _roundRect(ctx, x, y, w, h, r) {
+      const rr = Math.min(r, w / 2, h / 2);
+      ctx.beginPath();
+      ctx.moveTo(x + rr, y);
+      ctx.lineTo(x + w - rr, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + rr);
+      ctx.lineTo(x + w, y + h - rr);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - rr, y + h);
+      ctx.lineTo(x + rr, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - rr);
+      ctx.lineTo(x, y + rr);
+      ctx.quadraticCurveTo(x, y, x + rr, y);
+      ctx.closePath();
+    },
+
+    _panel(ctx, x, y, w, h, r, opts = {}) {
+      const p = this.palette;
+      ctx.save();
+      ctx.fillStyle = opts.solid ? p.bgSolid : p.bg;
+      this._roundRect(ctx, x, y, w, h, r); ctx.fill();
+      ctx.strokeStyle = opts.edge || p.edge;
+      ctx.lineWidth = opts.lineWidth || 1.5;
+      this._roundRect(ctx, x, y, w, h, r); ctx.stroke();
+      ctx.strokeStyle = 'rgba(155, 231, 255, 0.12)';
+      ctx.lineWidth = 1;
+      this._roundRect(ctx, x + 2, y + 2, w - 4, h - 4, Math.max(0, r - 2)); ctx.stroke();
+      ctx.restore();
+    },
+
+    _label(ctx, text, x, y, opts = {}) {
+      const p = this.palette;
+      ctx.save();
+      ctx.font = `${opts.weight || 600} ${opts.size || 11}px ${CONFIG.font}`;
+      ctx.textAlign = opts.align || 'left';
+      ctx.textBaseline = opts.baseline || 'middle';
+      ctx.fillStyle = opts.color || p.textDim;
+      if (opts.glow) { ctx.shadowColor = opts.glow; ctx.shadowBlur = opts.glowBlur || 8; }
+      ctx.fillText(text, x, y);
+      ctx.restore();
+    },
+
+    render(ctx) {
+      if (game.state === GameState.TITLE || game.state === GameState.BOOT) return;
+      if (!Renderer.cssWidth || !Renderer.cssHeight) return;
+
+      this.computeLayout();
+      const W = Renderer.cssWidth, H = Renderer.cssHeight;
+
+      ctx.save();
+      ctx.setTransform(Renderer.dpr, 0, 0, Renderer.dpr, 0, 0);
+
+      this._renderTopBar(ctx);
+      this._renderLeftPanel(ctx);
+      this._renderBottomBar(ctx);
+      this._renderRightPanel(ctx);
+
+      const vg = ctx.createLinearGradient(0, 0, 0, 60);
+      vg.addColorStop(0, 'rgba(5, 13, 22, 0.55)');
+      vg.addColorStop(1, 'rgba(5, 13, 22, 0)');
+      ctx.fillStyle = vg; ctx.fillRect(0, 0, W, 60);
+
+      ctx.restore();
+    },
+
+    _renderTopBar(ctx) {
+      const L = this._layout, p = this.palette;
+      const { x, y, w, h } = L.topBar;
+      const s = L.s;
+
+      this._panel(ctx, x, y, w, h, 10 * s, { solid: true });
+
+      const level = LevelRegistry[game.session.levelIndex];
+      const meta = level && level.meta ? level.meta : { id: game.session.levelIndex + 1, label: 'Level' };
+
+      const lx = x + 14 * s;
+      const cy = y + h / 2;
+
+      const badgeR = 16 * s;
+      ctx.save();
+      ctx.translate(lx + badgeR, cy);
+      ctx.beginPath();
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2 - Math.PI / 6;
+        const px = Math.cos(a) * badgeR;
+        const py = Math.sin(a) * badgeR;
+        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(155, 231, 255, 0.12)';
+      ctx.fill();
+      ctx.strokeStyle = p.ice;
+      ctx.lineWidth = 1.5 * s;
+      ctx.stroke();
+      ctx.font = `800 ${13 * s}px ${CONFIG.font}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = p.ice;
+      ctx.shadowColor = p.ice;
+      ctx.shadowBlur = 10;
+      ctx.fillText(String(meta.id), 0, 1);
+      ctx.restore();
+
+      const titleX = lx + badgeR * 2 + 12 * s;
+      this._label(ctx, 'LEVEL', titleX, cy - 9 * s, { size: 9 * s, weight: 700, color: p.textDim });
+      this._label(ctx, meta.label.toUpperCase(), titleX, cy + 8 * s, {
+        size: 14 * s, weight: 800, color: p.frost, glow: p.ice, glowBlur: 8,
+      });
+
+      const pips = L.pips;
+      const total = LevelRegistry.length;
+      const current = game.session.levelIndex;
+      ctx.save();
+      for (let i = 0; i < total; i++) {
+        const cx = pips.x + i * pips.gap;
+        const isDone = i < current;
+        const isCurrent = i === current;
+        ctx.beginPath();
+        ctx.arc(cx, pips.y, pips.r, 0, Math.PI * 2);
+        if (isDone) {
+          ctx.fillStyle = p.pipDone;
+          ctx.shadowColor = p.pipDone;
+          ctx.shadowBlur = 8;
+          ctx.fill();
+          ctx.strokeStyle = '#0a1a12';
+          ctx.lineWidth = 1.5 * s;
+          ctx.beginPath();
+          ctx.moveTo(cx - pips.r * 0.45, pips.y);
+          ctx.lineTo(cx - pips.r * 0.1, pips.y + pips.r * 0.35);
+          ctx.lineTo(cx + pips.r * 0.45, pips.y - pips.r * 0.35);
+          ctx.stroke();
+        } else if (isCurrent) {
+          ctx.fillStyle = p.pipOn;
+          ctx.shadowColor = p.pipOn;
+          ctx.shadowBlur = 12;
+          ctx.fill();
+          ctx.shadowBlur = 0;
+          ctx.strokeStyle = p.pipOn;
+          ctx.lineWidth = 1.5 * s;
+          ctx.beginPath();
+          ctx.arc(cx, pips.y, pips.r + 3 * s, 0, Math.PI * 2);
+          ctx.stroke();
+        } else {
+          ctx.fillStyle = p.pipOff;
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(155, 231, 255, 0.35)';
+          ctx.lineWidth = 1 * s;
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+      ctx.save();
+      ctx.strokeStyle = 'rgba(155, 231, 255, 0.2)';
+      ctx.lineWidth = 1 * s;
+      ctx.beginPath();
+      ctx.moveTo(pips.x, pips.y);
+      ctx.lineTo(pips.x + (total - 1) * pips.gap, pips.y);
+      ctx.stroke();
+      ctx.restore();
+
+      for (const b of L.buttons) {
+        const hover = this.hoverId === b.id;
+        const isPause = b.id === 'pause';
+        const label = isPause
+          ? (game.state === GameState.PAUSED ? 'RESUME' : 'PAUSE')
+          : b.label;
+        const disabled = isPause && game.state !== GameState.PLAYING && game.state !== GameState.PAUSED;
+        this._renderButton(ctx, b, label, hover, disabled);
+      }
+    },
+
+    _renderButton(ctx, b, label, hover, disabled) {
+      const p = this.palette;
+      const s = this._layout.s;
+      ctx.save();
+      ctx.globalAlpha = disabled ? 0.45 : 1;
+      ctx.fillStyle = hover && !disabled ? p.buttonBgHover : p.buttonBg;
+      this._roundRect(ctx, b.x, b.y, b.w, b.h, 8 * s); ctx.fill();
+      ctx.strokeStyle = hover && !disabled ? p.buttonEdgeHover : p.buttonEdge;
+      ctx.lineWidth = 1.5 * s;
+      if (hover && !disabled) { ctx.shadowColor = p.ice; ctx.shadowBlur = 10; }
+      this._roundRect(ctx, b.x, b.y, b.w, b.h, 8 * s); ctx.stroke();
+      ctx.shadowBlur = 0;
+      ctx.font = `700 ${11 * s}px ${CONFIG.font}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = hover && !disabled ? p.ice : p.buttonText;
+      ctx.fillText(label, b.x + b.w / 2, b.y + b.h / 2 + 1);
+      ctx.restore();
+    },
+
+    _renderLeftPanel(ctx) {
+      const L = this._layout, p = this.palette;
+      const { x, y, w, h } = L.leftPanel;
+      const s = L.s;
+      if (h < 120 * s) return;
+
+      this._panel(ctx, x, y, w, h, 10 * s, { solid: false });
+
+      let cy = y + 16 * s;
+
+      const movesRemaining = game.session.movesRemaining;
+      const movesMax = game.session.movesMax || 1;
+      const movesRatio = movesRemaining / movesMax;
+      const movesColor = movesRemaining <= 0 ? p.red
+        : movesRemaining <= (CONFIG.moves.warningThreshold || 2) ? p.amber
+        : p.ice;
+
+      this._label(ctx, 'MOVES', x + 14 * s, cy, { size: 9 * s, weight: 700, color: p.textDim });
+      cy += 14 * s;
+
+      ctx.save();
+      ctx.font = `800 ${30 * s}px ${CONFIG.font}`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = movesColor;
+      ctx.shadowColor = movesColor;
+      ctx.shadowBlur = 12;
+      ctx.fillText(String(movesRemaining), x + 14 * s, cy + 12 * s);
+      ctx.shadowBlur = 0;
+      const numW = ctx.measureText(String(movesRemaining)).width;
+      ctx.font = `600 ${13 * s}px ${CONFIG.font}`;
+      ctx.fillStyle = p.textDim;
+      ctx.fillText(`/ ${movesMax}`, x + 14 * s + numW + 8 * s, cy + 16 * s);
+      ctx.restore();
+
+      const barX = x + 14 * s;
+      const barY = cy + 34 * s;
+      const barW = w - 28 * s;
+      const barH = 6 * s;
+      ctx.save();
+      ctx.fillStyle = 'rgba(63, 168, 201, 0.18)';
+      this._roundRect(ctx, barX, barY, barW, barH, 3 * s); ctx.fill();
+      ctx.fillStyle = movesColor;
+      ctx.shadowColor = movesColor; ctx.shadowBlur = 8;
+      this._roundRect(ctx, barX, barY, barW * clamp(movesRatio, 0, 1), barH, 3 * s); ctx.fill();
+      ctx.restore();
+      cy += 50 * s;
+
+      const refunds = game.session.matchCount || 0;
+      this._label(ctx, 'REFUNDS', x + 14 * s, cy, { size: 9 * s, weight: 700, color: p.textDim });
+      cy += 12 * s;
+      ctx.save();
+      ctx.font = `800 ${18 * s}px ${CONFIG.font}`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = refunds > 0 ? p.green : p.textFaint;
+      ctx.shadowColor = refunds > 0 ? p.greenGlow : 'transparent';
+      ctx.shadowBlur = refunds > 0 ? 10 : 0;
+      ctx.fillText(`+${refunds}`, x + 14 * s, cy + 8 * s);
+      ctx.restore();
+      this._label(ctx, 'exact-match', x + 60 * s, cy + 8 * s, { size: 9 * s, color: p.textFaint });
+      cy += 30 * s;
+
+      const strips = game.session.strips || [];
+      const selectedIdx = game.session.selectedStrip;
+      const strip = selectedIdx >= 0 && selectedIdx < strips.length ? strips[selectedIdx] : null;
+
+      this._label(ctx, 'THERMAL STRIP', x + 14 * s, cy, { size: 9 * s, weight: 700, color: p.textDim });
+      cy += 14 * s;
+
+      if (strip) {
+        const nowTemp = HeatCalc.heatToTemp(strip.heat);
+        const targetTemp = HeatCalc.heatToTemp(strip.targetHeat);
+        const matched = strip.isExactMatch();
+
+        ctx.save();
+        ctx.font = `800 ${22 * s}px ${CONFIG.font}`;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = matched ? p.green : p.frost;
+        ctx.shadowColor = matched ? p.greenGlow : p.ice;
+        ctx.shadowBlur = 10;
+        ctx.fillText(`${nowTemp}°`, x + 14 * s, cy + 14 * s);
+        ctx.restore();
+
+        this._label(ctx, 'TARGET', x + w - 14 * s, cy + 4 * s, { size: 8 * s, weight: 700, color: p.textDim, align: 'right' });
+        this._label(ctx, `${targetTemp}°`, x + w - 14 * s, cy + 16 * s, {
+          size: 15 * s, weight: 800, color: matched ? p.green : p.amber, align: 'right',
+          glow: matched ? p.greenGlow : p.amberGlow, glowBlur: 8,
+        });
+
+        cy += 34 * s;
+
+        const hbX = x + 14 * s, hbY = cy, hbW = w - 28 * s, hbH = 8 * s;
+        ctx.save();
+        ctx.fillStyle = 'rgba(5, 13, 22, 0.85)';
+        this._roundRect(ctx, hbX, hbY, hbW, hbH, 4 * s); ctx.fill();
+        const grad = ctx.createLinearGradient(hbX, 0, hbX + hbW, 0);
+        grad.addColorStop(0, CONFIG.colors.heatCold);
+        grad.addColorStop(0.5, CONFIG.colors.steel);
+        grad.addColorStop(1, CONFIG.colors.heatWarm);
+        ctx.fillStyle = grad;
+        const fill = clamp((strip.heat + 1) / 2, 0, 1);
+        this._roundRect(ctx, hbX, hbY, hbW * fill, hbH, 4 * s); ctx.fill();
+        const tf = clamp((strip.targetHeat + 1) / 2, 0, 1);
+        const tx = hbX + hbW * tf;
+        ctx.strokeStyle = matched ? p.green : p.amber;
+        ctx.lineWidth = 2 * s;
+        ctx.beginPath();
+        ctx.moveTo(tx, hbY - 3 * s);
+        ctx.lineTo(tx, hbY + hbH + 3 * s);
+        ctx.stroke();
+        ctx.fillStyle = matched ? p.green : p.amber;
+        ctx.beginPath();
+        ctx.moveTo(tx, hbY - 3 * s);
+        ctx.lineTo(tx - 4 * s, hbY - 9 * s);
+        ctx.lineTo(tx + 4 * s, hbY - 9 * s);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+        cy += 20 * s;
+      } else {
+        this._label(ctx, 'No strip selected', x + 14 * s, cy + 12 * s, { size: 11 * s, color: p.textFaint });
+        cy += 30 * s;
+      }
+    },
+
+    _renderBottomBar(ctx) {
+      const L = this._layout, p = this.palette;
+      const { x, y, w, h } = L.bottomBar;
+      const s = L.s;
+      if (h < 50 * s) return;
+
+      this._panel(ctx, x, y, w, h, 10 * s, { solid: true });
+
+      const latches = game.session.latches || [];
+      const total = latches.length;
+      const done = latches.filter(l => l.activated).length;
+      const cx0 = x + 18 * s;
+      const cy = y + h / 2;
+
+      this._label(ctx, 'CIRCUIT LATCHES', cx0, cy - 16 * s, { size: 9 * s, weight: 700, color: p.textDim });
+
+      const latchR = 10 * s;
+      const latchGap = 26 * s;
+      for (let i = 0; i < total; i++) {
+        const lx = cx0 + latchR + i * latchGap;
+        const on = latches[i] && latches[i].activated;
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(lx, cy + 2 * s, latchR, 0, Math.PI * 2);
+        if (on) {
+          ctx.fillStyle = p.latchOn;
+          ctx.shadowColor = p.greenGlow; ctx.shadowBlur = 12;
+          ctx.fill();
+          ctx.shadowBlur = 0;
+          ctx.strokeStyle = '#0a1a12';
+          ctx.lineWidth = 2 * s;
+          ctx.beginPath();
+          ctx.moveTo(lx - latchR * 0.4, cy + 2 * s);
+          ctx.lineTo(lx - latchR * 0.1, cy + 2 * s + latchR * 0.35);
+          ctx.lineTo(lx + latchR * 0.45, cy + 2 * s - latchR * 0.35);
+          ctx.stroke();
+        } else {
+          ctx.fillStyle = p.latchOff;
+          ctx.fill();
+          ctx.strokeStyle = p.edge;
+          ctx.lineWidth = 1.5 * s;
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+      const latchTextX = cx0 + latchR + Math.max(1, total) * latchGap + 4 * s;
+      this._label(ctx, `${done} / ${total}`, latchTextX, cy + 2 * s, {
+        size: 14 * s, weight: 800,
+        color: done === total ? p.green : p.frost,
+        glow: done === total ? p.greenGlow : undefined,
+      });
+
+      const hasPressure = !!(game.session.lanePressureTargets && game.session.lanePressureTargets.length);
+      if (hasPressure) {
+        const meterW = 180 * s;
+        const meterH = 12 * s;
+        const mx = x + w - meterW - 20 * s;
+        const my = y + h / 2 - meterH / 2 + 4 * s;
+        const pressure = game.session.pressureDisplay ?? game.session.pressureAvg ?? 100;
+        const pColor = pressure <= CONFIG.pressure.criticalThreshold ? p.red
+          : pressure <= CONFIG.pressure.dangerThreshold ? p.amber
+          : pressure <= CONFIG.pressure.warningThreshold ? p.amber
+          : p.green;
+
+        this._label(ctx, 'REACTOR PRESSURE', mx, my - 12 * s, { size: 9 * s, weight: 700, color: p.textDim });
+        ctx.save();
+        ctx.fillStyle = 'rgba(63, 168, 201, 0.18)';
+        this._roundRect(ctx, mx, my, meterW, meterH, 4 * s); ctx.fill();
+        ctx.fillStyle = pColor;
+        ctx.shadowColor = pColor; ctx.shadowBlur = 10;
+        this._roundRect(ctx, mx, my, meterW * clamp(pressure / 100, 0, 1), meterH, 4 * s); ctx.fill();
+        ctx.shadowBlur = 0;
+        ctx.strokeStyle = p.edge;
+        ctx.lineWidth = 1 * s;
+        this._roundRect(ctx, mx, my, meterW, meterH, 4 * s); ctx.stroke();
+        for (const th of [CONFIG.pressure.warningThreshold, CONFIG.pressure.dangerThreshold]) {
+          const tx = mx + meterW * (th / 100);
+          ctx.strokeStyle = 'rgba(230, 245, 251, 0.5)';
+          ctx.lineWidth = 1 * s;
+          ctx.beginPath(); ctx.moveTo(tx, my - 2 * s); ctx.lineTo(tx, my + meterH + 2 * s); ctx.stroke();
+        }
+        ctx.restore();
+        this._label(ctx, `${Math.round(pressure)}%`, mx + meterW, my + meterH + 10 * s, {
+          size: 11 * s, weight: 700, color: pColor, align: 'right',
+        });
+      }
+    },
+
+    _renderRightPanel(ctx) {
+      const L = this._layout, p = this.palette;
+      const { x, y, w, h } = L.rightPanel;
+      const s = L.s;
+      if (h < 120 * s) return;
+
+      this._panel(ctx, x, y, w, h, 10 * s, { solid: false });
+
+      let cy = y + 16 * s;
+      const session = game.session;
+
+      if (session.timeMax > 0) {
+        const ratio = session.timeRemaining / session.timeMax;
+        const warnRatio = CONFIG.level5.timer.warnRatio;
+        const critRatio = CONFIG.level5.timer.criticalRatio;
+        const tColor = ratio <= critRatio ? p.red : ratio <= warnRatio ? p.amber : p.ice;
+        const pulse = ratio <= critRatio
+          ? 0.5 + 0.5 * Math.sin(game.clock * 8)
+          : 0.5 + 0.5 * Math.sin(game.clock * 3);
+
+        this._label(ctx, 'TIME', x + 14 * s, cy, { size: 9 * s, weight: 700, color: p.textDim });
+        cy += 12 * s;
+
+        ctx.save();
+        ctx.font = `800 ${22 * s}px ${CONFIG.font}`;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = tColor;
+        ctx.shadowColor = tColor;
+        ctx.shadowBlur = ratio <= critRatio ? 16 + pulse * 14 : 10;
+        ctx.fillText(HeatCalc.formatClock(session.timeRemaining), x + 14 * s, cy + 10 * s);
+        ctx.restore();
+        cy += 30 * s;
+
+        const barX = x + 14 * s;
+        const barW = w - 28 * s;
+        const barH = 5 * s;
+        ctx.save();
+        ctx.fillStyle = 'rgba(63, 168, 201, 0.18)';
+        this._roundRect(ctx, barX, cy, barW, barH, 3 * s); ctx.fill();
+        ctx.fillStyle = tColor;
+        ctx.shadowColor = tColor; ctx.shadowBlur = 8;
+        this._roundRect(ctx, barX, cy, barW * clamp(ratio, 0, 1), barH, 3 * s); ctx.fill();
+        ctx.restore();
+        cy += 18 * s;
+      }
+
+      const fractureCount = session.fractureCount || 0;
+      const maxF = CONFIG.level5.fracture.maxFractures || 3;
+      const remaining = Math.max(0, maxF - fractureCount);
+
+      this._label(ctx, 'FRACTURE BUDGET', x + 14 * s, cy, { size: 9 * s, weight: 700, color: p.textDim });
+      cy += 14 * s;
+
+      for (let i = 0; i < maxF; i++) {
+        const fx = x + 14 * s + i * 20 * s;
+        const spent = i < fractureCount;
+        ctx.save();
+        ctx.beginPath();
+        const r = 6 * s;
+        ctx.moveTo(fx + r, cy + 6 * s);
+        ctx.lineTo(fx + r * 2, cy + 6 * s + r);
+        ctx.lineTo(fx + r, cy + 6 * s + r * 2);
+        ctx.lineTo(fx, cy + 6 * s + r);
+        ctx.closePath();
+        if (spent) {
+          ctx.fillStyle = p.red;
+          ctx.shadowColor = p.redGlow; ctx.shadowBlur = 8;
+          ctx.fill();
+          ctx.strokeStyle = p.red; ctx.lineWidth = 1.5 * s; ctx.stroke();
+        } else {
+          ctx.fillStyle = 'rgba(255, 106, 87, 0.15)';
+          ctx.fill();
+          ctx.strokeStyle = p.red; ctx.lineWidth = 1.5 * s; ctx.stroke();
+        }
+        ctx.restore();
+      }
+      cy += 24 * s;
+
+      this._label(ctx, remaining > 0 ? `${remaining} remaining` : 'AT LIMIT', x + 14 * s, cy, {
+        size: 11 * s, weight: 700,
+        color: remaining === 1 ? p.amber : remaining === 0 ? p.red : p.frost,
+        glow: remaining === 0 ? p.redGlow : undefined,
+      });
+      cy += 22 * s;
+
+      const activeZones = (ReactorHazardSystem.zones || []).filter(z => z.state === 'warning' || z.state === 'danger');
+      if (activeZones.length > 0) {
+        this._label(ctx, 'HAZARD WARNINGS', x + 14 * s, cy, { size: 9 * s, weight: 700, color: p.textDim });
+        cy += 14 * s;
+        for (const z of activeZones) {
+          const isDanger = z.state === 'danger';
+          const zc = isDanger ? p.red : p.amber;
+          const lane = String.fromCharCode(65 + z.laneId);
+          ctx.save();
+          ctx.font = `700 ${10 * s}px ${CONFIG.font}`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = zc;
+          ctx.shadowColor = zc; ctx.shadowBlur = isDanger ? 10 : 6;
+          ctx.fillText(`LANE ${lane} — ${isDanger ? 'FRACTURE' : 'WARNING'}`, x + 14 * s, cy + 4 * s);
+          ctx.restore();
+          const bx = x + 14 * s, by = cy + 12 * s, bw = w - 28 * s, bh = 3 * s;
+          ctx.save();
+          ctx.fillStyle = 'rgba(5, 13, 22, 0.7)';
+          ctx.fillRect(bx, by, bw, bh);
+          ctx.fillStyle = zc;
+          ctx.fillRect(bx, by, bw * clamp(1 - (z.progress || 0), 0, 1), bh);
+          ctx.restore();
+          cy += 22 * s;
+        }
+      }
+
+      if (cy + 40 * s < y + h) {
+        const strips = game.session.strips || [];
+        const avg = strips.length
+          ? strips.reduce((a, s) => a + s.heat, 0) / strips.length
+          : 0;
+        const temp = HeatCalc.heatToTemp(avg);
+        this._label(ctx, 'AMBIENT', x + 14 * s, cy, { size: 9 * s, weight: 700, color: p.textDim });
+        this._label(ctx, `${temp}°`, x + w - 14 * s, cy, {
+          size: 14 * s, weight: 800, color: p.frost, align: 'right',
+        });
+      }
     },
   };
 
@@ -2200,7 +2838,6 @@
       if (s.refundPopup) { const rp = s.refundPopup, alpha = clamp(rp.timer / 1.0, 0, 1); ctx.save(); ctx.globalAlpha = alpha; ctx.font = `800 20px ${CONFIG.font}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = c.moveRefund; ctx.shadowColor = c.matchGreenGlow; ctx.shadowBlur = 16; ctx.fillText('+1 MOVE', rp.x, rp.y); ctx.restore(); }
       if (s.latchAnim) this._renderLatchBeam(ctx, s.latchAnim);
       if (s.completionAnim) this._renderCompletionAnim(ctx, s.completionAnim);
-      this._renderMovePanel(ctx); this._renderLatchCounter(ctx);
       const m = Input.mouse;
       if (m.inside) { ctx.strokeStyle = m.down ? c.copper : c.ice; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(m.worldX, m.worldY, 12, 0, Math.PI * 2); ctx.stroke(); }
     }
@@ -2247,7 +2884,6 @@
         ctx.fillStyle = done ? c.matchGreen : active ? c.targetMarker : 'rgba(230,245,251,0.45)';
         ctx.fillText(`${done ? '✓' : active ? '▶' : '·'}  ${steps[i]}`, panelX + 14, panelY + 34 + i * 26);
       }
-      ctx.restore();
     }
     _renderSelectedInfo(ctx, strip) {
       const c = CONFIG.colors;
@@ -2273,38 +2909,10 @@
       ctx.fillText(fb.type === 'success' ? 'EXACT MATCH!' : 'MISMATCH', CONFIG.world.width / 2, 140);
       ctx.restore();
     }
-    _renderMovePanel(ctx) {
-      const s = game.session, c = CONFIG.colors;
-      const x = 20, y = 20, w = 220, h = 54;
-      ctx.save();
-      ctx.fillStyle = 'rgba(8, 20, 34, 0.9)'; ctx.fillRect(x, y, w, h);
-      ctx.strokeStyle = c.timerEdge; ctx.lineWidth = 2; ctx.strokeRect(x, y, w, h);
-      const col = s.movesRemaining <= 0 ? c.moveCritical : s.movesRemaining <= CONFIG.moves.warningThreshold ? c.moveWarning : c.moveNormal;
-      ctx.font = `700 10px ${CONFIG.font}`; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
-      ctx.fillStyle = 'rgba(230, 245, 251, 0.7)'; ctx.fillText('MOVES', x + 12, y + 8);
-      ctx.font = `800 26px ${CONFIG.font}`; ctx.fillStyle = col;
-      ctx.fillText(`${s.movesRemaining}`, x + 12, y + 22);
-      ctx.font = `500 11px ${CONFIG.font}`; ctx.fillStyle = 'rgba(230, 245, 251, 0.6)';
-      ctx.fillText(`/ ${s.movesMax}`, x + 60, y + 36);
-      if (s.moveRefundFlash > 0) {
-        ctx.globalAlpha = s.moveRefundFlash;
-        ctx.fillStyle = c.moveRefund; ctx.font = `800 16px ${CONFIG.font}`;
-        ctx.fillText('+1', x + 130, y + 30); ctx.globalAlpha = 1;
-      }
-      ctx.restore();
-    }
-    _renderLatchCounter(ctx) {
-      const s = game.session, c = CONFIG.colors;
-      const total = this.latches.length, done = this.latches.filter(l => l.activated).length;
-      const x = 20, y = 82, w = 220, h = 30;
-      ctx.save();
-      ctx.fillStyle = 'rgba(8, 20, 34, 0.9)'; ctx.fillRect(x, y, w, h);
-      ctx.strokeStyle = c.timerEdge; ctx.lineWidth = 1.5; ctx.strokeRect(x, y, w, h);
-      ctx.font = `600 11px ${CONFIG.font}`; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-      ctx.fillStyle = c.ice; ctx.fillText(`LATCHES ${done}/${total}`, x + 12, y + h / 2);
-      ctx.restore();
-    }
   }
+
+  const _FrozenInitUpdate = FrozenInitiation.prototype.update;
+  const _FrozenInitRender = FrozenInitiation.prototype.render;
 
   class DualValveChamber extends Level {
     static meta = { id: 2, label: 'Dual Valve Chamber' };
@@ -2337,7 +2945,7 @@
       }
       s.strips = this.strips; s.latches = this.latches;
       s.selectedStrip = -1; s.movesRemaining = cfg.moves; s.movesMax = cfg.moves;
-      s.timeRemaining = 0; s.timeMax = 0; s.timeLimit = 0;
+      s.timeRemaining = 0; s.timeMax = 0;
       s.fractureCount = 0; s.fractureBlocked = {};
       s.lanePressureTargets = []; s.lanePressureDisplay = [];
       s.pressureAvg = 100; s.pressureDisplay = 100;
@@ -2345,79 +2953,14 @@
       s.victoryAnim = null; s.completionAnim = null;
       s.doorOpenProgress = 0; s.latchAnim = null;
       s.levelComplete = false; s.gameOverReason = null;
-      s.tutorialComplete = true;
+      s.tutorialComplete = true; s.tutorialDismissed = true;
       s.corePulse = 0; s.coreSpin = 0;
       s.reactorClock = 0; s.reactorZones = [];
       HazardSystem.reset(); ReactorHazardSystem.reset();
       this.laneGroups = null;
     }
-    update(dt) {
-      this._commonUpdate(dt);
-    }
-    render(ctx) {
-      this._commonRender(ctx);
-    }
-    _commonUpdate(dt) {
-      const strips = this.strips, s = game.session;
-      if (s.moveConsumeTimer > 0) s.moveConsumeTimer -= dt;
-      if (s.movePulse > 0) s.movePulse = Math.max(0, s.movePulse - dt * 3);
-      if (s.moveRefundFlash > 0) s.moveRefundFlash = Math.max(0, s.moveRefundFlash - dt * 2.5);
-      if (s.matchFeedback) { s.matchFeedback.timer -= dt; if (s.matchFeedback.timer <= 0) s.matchFeedback = null; }
-      if (s.refundPopup) { s.refundPopup.timer -= dt; s.refundPopup.y -= 30 * dt; if (s.refundPopup.timer <= 0) s.refundPopup = null; }
-      if (s.latchAnim) { s.latchAnim.timer -= dt; if (s.latchAnim.timer <= 0) s.latchAnim = null; }
-      if (s.doorOpenProgress < 1 && this.latches.every(l => l.activated)) s.doorOpenProgress = Math.min(1, s.doorOpenProgress + dt / CONFIG.latchAnim.doorOpenTime);
-      if (Input.mouse.clicked && Input.mouse.inside) {
-        const mx = Input.mouse.worldX, my = Input.mouse.worldY;
-        let clickedStrip = -1;
-        for (let i = strips.length - 1; i >= 0; i--) if (strips[i].hitTest(mx, my)) { clickedStrip = i; break; }
-        for (let i = 0; i < strips.length; i++) strips[i].selected = (i === clickedStrip);
-        s.selectedStrip = clickedStrip;
-      }
-      const canBend = s.movesRemaining > 0 && game.state === GameState.PLAYING;
-      const selectedIdx = s.selectedStrip;
-      if (selectedIdx >= 0 && selectedIdx < strips.length) {
-        const strip = strips[selectedIdx];
-        const leftDown = Input.isDown('KeyA') || Input.isDown('ArrowLeft');
-        const rightDown = Input.isDown('KeyD') || Input.isDown('ArrowRight');
-        if (canBend && !strip.latched) {
-          if (leftDown && !rightDown) strip.startBendLeft();
-          else if (rightDown && !leftDown) strip.startBendRight();
-          else strip.stopBending();
-        } else strip.stopBending();
-      } else for (const strip of strips) strip.stopBending();
-      for (const strip of strips) strip.update(dt, canBend);
-      if (selectedIdx >= 0 && selectedIdx < strips.length && canBend) {
-        const strip = strips[selectedIdx];
-        if (!strip.latched && strip.hasChangedStep() && s.moveConsumeTimer <= 0) {
-          strip.consumeStep();
-          s.movesRemaining = Math.max(0, s.movesRemaining - 1);
-          s.moveConsumeTimer = CONFIG.moves.consumeCooldown; s.movePulse = 1;
-        }
-      }
-      const mx = Input.mouse.worldX, my = Input.mouse.worldY;
-      for (let i = 0; i < strips.length; i++) strips[i].hovered = Input.mouse.inside && strips[i].hitTest(mx, my) && i !== selectedIdx;
-      PressureSystem.updateFx(dt);
-    }
-    _commonRender(ctx) {
-      for (const latch of this.latches) {
-        const c = CONFIG.colors, p = latch.position, pulse = 0.5 + 0.5 * Math.sin(game.clock * 4);
-        ctx.fillStyle = latch.activated ? 'rgba(74, 222, 128, 0.3)' : 'rgba(8, 20, 34, 0.9)'; ctx.fillRect(p.x - 24, p.y - 24, 48, 48);
-        ctx.strokeStyle = latch.activated ? c.matchGreen : 'rgba(155, 231, 255, 0.5)'; ctx.lineWidth = latch.activated ? 3 : 2; ctx.strokeRect(p.x - 24, p.y - 24, 48, 48);
-        ctx.beginPath(); ctx.arc(p.x, p.y, 12, 0, Math.PI * 2); ctx.fillStyle = latch.activated ? c.matchGreen : 'rgba(155, 231, 255, 0.2)'; ctx.fill();
-        if (!latch.activated) { ctx.font = `700 11px ${CONFIG.font}`; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom'; ctx.fillStyle = c.targetMarker; ctx.fillText(`TARGET ${latch.targetTemp}°`, p.x, p.y - 30); }
-        ctx.font = `600 10px ${CONFIG.font}`; ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.fillStyle = latch.activated ? c.matchGreen : 'rgba(155, 231, 255, 0.7)'; ctx.fillText(latch.activated ? 'LATCHED' : 'LATCH', p.x, p.y + 26);
-      }
-      for (const strip of this.strips) strip.render(ctx);
-      for (const latch of this.latches) LaneVisuals.renderLatchPointer(ctx, { color: CONFIG.colors.laneA }, latch, game.session.selectedStrip >= 0 && this.strips[game.session.selectedStrip] === latch.strip);
-      if (game.session.refundPopup) {
-        const rp = game.session.refundPopup, alpha = clamp(rp.timer / 1.0, 0, 1);
-        ctx.save(); ctx.globalAlpha = alpha; ctx.font = `800 20px ${CONFIG.font}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillStyle = CONFIG.colors.moveRefund; ctx.shadowColor = CONFIG.colors.matchGreenGlow; ctx.shadowBlur = 16;
-        ctx.fillText('+1 MOVE', rp.x, rp.y); ctx.restore();
-      }
-      FrozenInitiation.prototype._renderMovePanel.call(this, ctx);
-      FrozenInitiation.prototype._renderLatchCounter.call(this, ctx);
-    }
+    update(dt) { _FrozenInitUpdate.call(this, dt); }
+    render(ctx) { _FrozenInitRender.call(this, ctx); }
   }
 
   class FrostbiteCorridor extends Level {
@@ -2461,17 +3004,16 @@
       s.victoryAnim = null; s.completionAnim = null;
       s.doorOpenProgress = 0; s.latchAnim = null;
       s.levelComplete = false; s.gameOverReason = null;
-      s.tutorialComplete = true;
-      s.tutorialDismissed = true;
+      s.tutorialComplete = true; s.tutorialDismissed = true;
       this.laneGroups = null;
-      HazardSystem.init(cfg.hazardsZones || null);
+      HazardSystem.init(null);
       HazardSystem.cycle = CONFIG.hazards.cycle;
       HazardSystem.syncToSections(sections);
       ReactorHazardSystem.reset();
     }
     update(dt) {
       const s = game.session;
-      this._commonUpdate(dt);
+      _FrozenInitUpdate.call(this, dt);
       if (s.timeRemaining > 0) {
         s.timeRemaining = Math.max(0, s.timeRemaining - dt);
         if (s.timeRemaining <= 0 && !s.levelComplete) {
@@ -2492,22 +3034,7 @@
       }
       HazardSystem.renderZones(ctx, game.clock);
       HazardSystem.renderParticles(ctx, game.session);
-      this._commonRender(ctx);
-      this._renderTimer(ctx);
-    }
-    _renderTimer(ctx) {
-      const s = game.session, c = CONFIG.colors;
-      const x = 540, y = 20, w = 200, h = 58;
-      const ratio = s.timeMax > 0 ? s.timeRemaining / s.timeMax : 1;
-      const col = ratio <= 0.15 ? c.timerCritical : ratio <= 0.33 ? c.timerWarning : c.timerNormal;
-      ctx.save();
-      ctx.fillStyle = c.timerBg; ctx.fillRect(x, y, w, h);
-      ctx.strokeStyle = c.timerEdge; ctx.lineWidth = 2; ctx.strokeRect(x, y, w, h);
-      ctx.font = `700 10px ${CONFIG.font}`; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
-      ctx.fillStyle = 'rgba(230, 245, 251, 0.7)'; ctx.fillText('TIME', x + w / 2, y + 8);
-      ctx.font = `800 26px ${CONFIG.font}`; ctx.fillStyle = col;
-      ctx.fillText(HeatCalc.formatClock(s.timeRemaining), x + w / 2, y + 22);
-      ctx.restore();
+      _FrozenInitRender.call(this, ctx);
     }
   }
 
@@ -2575,7 +3102,7 @@
     }
     update(dt) {
       const s = game.session;
-      this._commonUpdate(dt);
+      _FrozenInitUpdate.call(this, dt);
       if (s.timeRemaining > 0) {
         s.timeRemaining = Math.max(0, s.timeRemaining - dt);
         if (s.timeRemaining <= 0 && !s.levelComplete) {
@@ -2593,30 +3120,8 @@
         LaneVisuals.renderLaneFrame(ctx, lane, isActive, false, game.clock, CONFIG.level4Advanced.laneHeaderHeight);
       }
       for (const latch of this.latches) LaneVisuals.renderLatchPointer(ctx, this.laneGroups[latch.laneId], latch, game.session.selectedStrip >= 0);
-      this._commonRender(ctx);
+      _FrozenInitRender.call(this, ctx);
       PressureSystem.renderStabilizeFx(ctx);
-      PressureSystem.renderMeter(ctx, CONFIG.pressure.UI.meterX, CONFIG.pressure.UI.meterY,
-        CONFIG.pressure.UI.meterW, CONFIG.pressure.UI.meterH, 'REACTOR PRESSURE',
-        game.session.pressureDisplay, this._pressureColor(game.session.pressureState));
-      this._renderTimer(ctx);
-    }
-    _pressureColor(state) {
-      const c = CONFIG.colors;
-      return state === 'full' ? c.pressureFull : state === 'high' ? c.pressureHigh : state === 'mid' ? c.pressureMid : c.pressureLow;
-    }
-    _renderTimer(ctx) {
-      const s = game.session, c = CONFIG.colors;
-      const x = 540, y = 20, w = 200, h = 58;
-      const ratio = s.timeMax > 0 ? s.timeRemaining / s.timeMax : 1;
-      const col = ratio <= 0.15 ? c.timerCritical : ratio <= 0.33 ? c.timerWarning : c.timerNormal;
-      ctx.save();
-      ctx.fillStyle = c.timerBg; ctx.fillRect(x, y, w, h);
-      ctx.strokeStyle = c.timerEdge; ctx.lineWidth = 2; ctx.strokeRect(x, y, w, h);
-      ctx.font = `700 10px ${CONFIG.font}`; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
-      ctx.fillStyle = 'rgba(230, 245, 251, 0.7)'; ctx.fillText('TIME', x + w / 2, y + 8);
-      ctx.font = `800 26px ${CONFIG.font}`; ctx.fillStyle = col;
-      ctx.fillText(HeatCalc.formatClock(s.timeRemaining), x + w / 2, y + 22);
-      ctx.restore();
     }
   }
 
@@ -2685,7 +3190,7 @@
     }
     update(dt) {
       const s = game.session;
-      this._commonUpdate(dt);
+      _FrozenInitUpdate.call(this, dt);
       if (s.timeRemaining > 0) {
         s.timeRemaining = Math.max(0, s.timeRemaining - dt);
         if (s.timeRemaining <= 0 && !s.levelComplete) {
@@ -2699,7 +3204,6 @@
       ReactorHazardSystem.update(dt, s.reactorClock, this, this.strips, s);
       s.reactorClock += dt;
       ReactorHazardSystem.updateInstability(dt, s);
-      // Pressure flutter (Phase 17)
       const flutter = ReactorHazardSystem.pressureFlutter(s);
       s.pressureAvg = clamp(
         s.pressureAvg + flutter * dt,
@@ -2708,7 +3212,6 @@
       );
       s.pressureDisplay = lerp(s.pressureDisplay, s.pressureAvg, 0.2);
       s.pressureState = PressureSystem.classify(s.pressureAvg);
-      // Critical timer beep
       ReactorHazardSystem.updateCriticalTimer(dt, s);
     }
     render(ctx) {
@@ -2721,12 +3224,8 @@
       ReactorHazardSystem.renderParticles(ctx, game.session);
       ReactorHazardSystem.renderInstability(ctx, game.session);
       for (const latch of this.latches) LaneVisuals.renderLatchPointer(ctx, this.laneGroups[latch.laneId], latch, game.session.selectedStrip >= 0);
-      this._commonRender(ctx);
+      _FrozenInitRender.call(this, ctx);
       PressureSystem.renderStabilizeFx(ctx);
-      PressureSystem.renderMeter(ctx, CONFIG.pressure.UI.meterX, CONFIG.pressure.UI.meterY,
-        CONFIG.pressure.UI.meterW, CONFIG.pressure.UI.meterH, 'REACTOR PRESSURE',
-        game.session.pressureDisplay, this._pressureColor(game.session.pressureState));
-      this._renderTimer(ctx);
       ReactorHazardSystem.renderCriticalTimer(ctx, game.session);
     }
     _renderCore(ctx) {
@@ -2745,35 +3244,11 @@
       }
       ctx.restore();
     }
-    _pressureColor(state) {
-      const c = CONFIG.colors;
-      return state === 'full' ? c.pressureFull : state === 'high' ? c.pressureHigh : state === 'mid' ? c.pressureMid : c.pressureLow;
-    }
-    _renderTimer(ctx) {
-      const s = game.session, c = CONFIG.colors;
-      const x = 540, y = 20, w = 200, h = 58;
-      const ratio = s.timeMax > 0 ? s.timeRemaining / s.timeMax : 1;
-      const col = ratio <= 0.15 ? c.timerCritical : ratio <= 0.33 ? c.timerWarning : c.timerNormal;
-      ctx.save();
-      ctx.fillStyle = c.timerBg; ctx.fillRect(x, y, w, h);
-      ctx.strokeStyle = c.timerEdge; ctx.lineWidth = 2; ctx.strokeRect(x, y, w, h);
-      ctx.font = `700 10px ${CONFIG.font}`; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
-      ctx.fillStyle = 'rgba(230, 245, 251, 0.7)'; ctx.fillText('TIME', x + w / 2, y + 8);
-      ctx.font = `800 26px ${CONFIG.font}`; ctx.fillStyle = col;
-      ctx.fillText(HeatCalc.formatClock(s.timeRemaining), x + w / 2, y + 22);
-      ctx.restore();
-    }
   }
 
-  // Share _commonUpdate / _commonRender across multi-level classes
-  DualValveChamber.prototype._commonUpdate = FrozenInitiation.prototype.update;
-  DualValveChamber.prototype._commonRender = FrozenInitiation.prototype.render;
-  FrostbiteCorridor.prototype._commonUpdate = FrozenInitiation.prototype.update;
-  FrostbiteCorridor.prototype._commonRender = FrozenInitiation.prototype.render;
-  ThermalPressureVault.prototype._commonUpdate = FrozenInitiation.prototype.update;
-  ThermalPressureVault.prototype._commonRender = FrozenInitiation.prototype.render;
-  CryogenicCore.prototype._commonUpdate = FrozenInitiation.prototype.update;
-  CryogenicCore.prototype._commonRender = FrozenInitiation.prototype.render;
+  /* ------------------------------------------------------------------------
+     9. LEVEL REGISTRY / MANAGER
+     ------------------------------------------------------------------------ */
 
   const LevelRegistry = [
     FrozenInitiation,
@@ -2794,25 +3269,15 @@
       game.session.levelIndex = index;
       return this.current;
     },
-    reload() {
-      if (this.current) {
-        const idx = game.session.levelIndex;
-        this.current = new LevelRegistry[idx](game);
-        this.current.init();
-        game.currentLevel = this.current;
-      }
-    },
   };
 
   /* ------------------------------------------------------------------------
-     9. SCENES & HUD
+     10. GAME FLOW
      ------------------------------------------------------------------------ */
 
   function setState(newState) {
     game.state = newState;
-    if (newState === GameState.PLAYING) {
-      Input.clearHeld();
-    }
+    if (newState === GameState.PLAYING) Input.clearHeld();
   }
 
   function tryActivateLatch() {
@@ -2876,7 +3341,7 @@
   function nextLevel() {
     const next = game.session.levelIndex + 1;
     if (next >= LevelRegistry.length) {
-      game.state = GameState.TITLE;
+      goToMenu();
       return;
     }
     game.session = createSession();
@@ -2884,69 +3349,143 @@
     setState(GameState.PLAYING);
   }
 
+  function goToMenu() {
+    game.session = createSession();
+    LevelManager.current = null;
+    game.currentLevel = null;
+    setState(GameState.TITLE);
+  }
+
+  /* ------------------------------------------------------------------------
+     11. SCENES
+     ------------------------------------------------------------------------ */
+
   function renderTitleScene(ctx) {
-    ctx.save();
     Renderer.beginScreen();
     const w = Renderer.cssWidth, h = Renderer.cssHeight;
-    ctx.fillStyle = 'rgba(5, 13, 22, 0.85)'; ctx.fillRect(0, 0, w, h);
-    ctx.font = `800 48px ${CONFIG.font}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillStyle = CONFIG.colors.ice; ctx.shadowColor = CONFIG.colors.circuitGlow; ctx.shadowBlur = 20;
-    ctx.fillText('FROST VALVE', w / 2, h / 2 - 80);
+    const p = HUD.palette;
+    ctx.fillStyle = 'rgba(5, 13, 22, 0.88)'; ctx.fillRect(0, 0, w, h);
+
+    ctx.font = `800 64px ${CONFIG.font}`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = p.ice;
+    ctx.shadowColor = p.ice; ctx.shadowBlur = 30;
+    ctx.fillText('FROST VALVE', w / 2, h / 2 - 110);
     ctx.shadowBlur = 0;
-    ctx.font = `600 18px ${CONFIG.font}`; ctx.fillStyle = CONFIG.colors.frost;
-    ctx.fillText('Bimetallic Simulation — 5 Levels', w / 2, h / 2 - 20);
-    ctx.font = `500 14px ${CONFIG.font}`; ctx.fillStyle = CONFIG.colors.ice;
-    ctx.fillText('Press ENTER to start', w / 2, h / 2 + 40);
-    ctx.font = `400 12px ${CONFIG.font}`; ctx.fillStyle = 'rgba(230, 245, 251, 0.6)';
-    ctx.fillText('A / D to bend · E / Space to latch · Esc to pause · R to restart', w / 2, h / 2 + 80);
-    ctx.restore();
+
+    ctx.font = `600 22px ${CONFIG.font}`;
+    ctx.fillStyle = p.frost;
+    ctx.fillText('Bimetallic Simulation', w / 2, h / 2 - 50);
+
+    ctx.font = `500 16px ${CONFIG.font}`;
+    ctx.fillStyle = p.copper;
+    ctx.fillText('Phase 18 — Complete HUD & UI', w / 2, h / 2 - 18);
+
+    ctx.font = `700 12px ${CONFIG.font}`;
+    ctx.fillStyle = p.textDim;
+    ctx.fillText('5 LEVELS · 5 LANES · REACTOR HAZARDS', w / 2, h / 2 + 20);
+
+    const pulse = 0.5 + 0.5 * Math.sin(game.clock * 3);
+    ctx.font = `700 18px ${CONFIG.font}`;
+    ctx.fillStyle = `rgba(155, 231, 255, ${0.6 + pulse * 0.4})`;
+    ctx.shadowColor = p.ice; ctx.shadowBlur = 16;
+    ctx.fillText('PRESS ENTER TO START', w / 2, h / 2 + 80);
+    ctx.shadowBlur = 0;
+
+    ctx.font = `500 12px ${CONFIG.font}`;
+    ctx.fillStyle = p.textFaint;
+    ctx.fillText('A / D to bend · E / Space to latch · Esc to pause · R to restart', w / 2, h / 2 + 120);
   }
 
   function renderPausedScene(ctx) {
     Renderer.beginScreen();
     const w = Renderer.cssWidth, h = Renderer.cssHeight;
-    ctx.fillStyle = 'rgba(5, 13, 22, 0.75)'; ctx.fillRect(0, 0, w, h);
-    ctx.font = `800 36px ${CONFIG.font}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillStyle = CONFIG.colors.ice;
-    ctx.fillText('PAUSED', w / 2, h / 2 - 20);
-    ctx.font = `500 14px ${CONFIG.font}`; ctx.fillStyle = CONFIG.colors.frost;
-    ctx.fillText('Press ESC or P to resume', w / 2, h / 2 + 30);
+    const p = HUD.palette;
+    ctx.fillStyle = 'rgba(5, 13, 22, 0.78)'; ctx.fillRect(0, 0, w, h);
+
+    ctx.font = `800 44px ${CONFIG.font}`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = p.ice;
+    ctx.shadowColor = p.ice; ctx.shadowBlur = 20;
+    ctx.fillText('PAUSED', w / 2, h / 2 - 40);
+    ctx.shadowBlur = 0;
+
+    ctx.font = `600 16px ${CONFIG.font}`;
+    ctx.fillStyle = p.frost;
+    ctx.fillText('Press ESC or P to resume', w / 2, h / 2 + 10);
+
+    ctx.font = `500 13px ${CONFIG.font}`;
+    ctx.fillStyle = p.textDim;
+    ctx.fillText('Or use the buttons in the top-right corner', w / 2, h / 2 + 40);
   }
 
   function renderGameOverScene(ctx) {
     Renderer.beginScreen();
     const w = Renderer.cssWidth, h = Renderer.cssHeight;
-    ctx.fillStyle = 'rgba(5, 13, 22, 0.85)'; ctx.fillRect(0, 0, w, h);
-    ctx.font = `800 40px ${CONFIG.font}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillStyle = CONFIG.colors.alarm;
-    ctx.fillText('GAME OVER', w / 2, h / 2 - 40);
+    const p = HUD.palette;
+    ctx.fillStyle = 'rgba(5, 13, 22, 0.88)'; ctx.fillRect(0, 0, w, h);
+
+    ctx.font = `800 44px ${CONFIG.font}`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = p.red;
+    ctx.shadowColor = p.redGlow; ctx.shadowBlur = 20;
+    ctx.fillText('GAME OVER', w / 2, h / 2 - 60);
+    ctx.shadowBlur = 0;
+
     const reason = game.session.gameOverReason || '';
     const msg = reason === 'out_of_moves' ? 'Out of moves'
       : reason === 'fracture_limit' ? 'Too many fractures'
       : reason === 'time_up' ? 'Time ran out'
-      : reason === 'fracture' ? 'Fracture'
-      : 'Try again';
-    ctx.font = `600 18px ${CONFIG.font}`; ctx.fillStyle = CONFIG.colors.frost;
-    ctx.fillText(msg, w / 2, h / 2 + 10);
-    ctx.font = `500 14px ${CONFIG.font}`; ctx.fillStyle = CONFIG.colors.ice;
-    ctx.fillText('Press ENTER or R to restart', w / 2, h / 2 + 60);
+      : reason === 'fracture' ? 'Fractured'
+      : 'The reactor won this round';
+    ctx.font = `600 20px ${CONFIG.font}`;
+    ctx.fillStyle = p.frost;
+    ctx.fillText(msg, w / 2, h / 2 - 10);
+
+    ctx.font = `500 14px ${CONFIG.font}`;
+    ctx.fillStyle = p.textDim;
+    ctx.fillText(`Level ${game.session.levelIndex + 1} · Score ${game.session.score}`, w / 2, h / 2 + 24);
+
+    const pulse = 0.5 + 0.5 * Math.sin(game.clock * 3);
+    ctx.font = `700 16px ${CONFIG.font}`;
+    ctx.fillStyle = `rgba(155, 231, 255, ${0.6 + pulse * 0.4})`;
+    ctx.fillText('Press ENTER or R to restart', w / 2, h / 2 + 70);
+
+    ctx.font = `500 12px ${CONFIG.font}`;
+    ctx.fillStyle = p.textFaint;
+    ctx.fillText('Use RESTART or MENU in the top-right corner', w / 2, h / 2 + 100);
   }
 
   function renderLevelCompleteScene(ctx) {
     Renderer.beginScreen();
     const w = Renderer.cssWidth, h = Renderer.cssHeight;
-    ctx.fillStyle = 'rgba(5, 13, 22, 0.85)'; ctx.fillRect(0, 0, w, h);
-    ctx.font = `800 40px ${CONFIG.font}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillStyle = CONFIG.colors.victoryGold;
-    ctx.fillText('LEVEL COMPLETE', w / 2, h / 2 - 40);
-    ctx.font = `600 18px ${CONFIG.font}`; ctx.fillStyle = CONFIG.colors.frost;
-    ctx.fillText(`Score: ${game.session.score}`, w / 2, h / 2 + 10);
-    ctx.font = `500 14px ${CONFIG.font}`; ctx.fillStyle = CONFIG.colors.ice;
-    ctx.fillText('Press ENTER for next level', w / 2, h / 2 + 60);
+    const p = HUD.palette;
+    ctx.fillStyle = 'rgba(5, 13, 22, 0.88)'; ctx.fillRect(0, 0, w, h);
+
+    ctx.font = `800 48px ${CONFIG.font}`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = p.green;
+    ctx.shadowColor = p.greenGlow; ctx.shadowBlur = 24;
+    ctx.fillText('LEVEL COMPLETE', w / 2, h / 2 - 70);
+    ctx.shadowBlur = 0;
+
+    ctx.font = `600 22px ${CONFIG.font}`;
+    ctx.fillStyle = p.frost;
+    ctx.fillText(`Level ${game.session.levelIndex + 1} cleared`, w / 2, h / 2 - 20);
+
+    ctx.font = `500 16px ${CONFIG.font}`;
+    ctx.fillStyle = p.textDim;
+    ctx.fillText(`Score: ${game.session.score} · Latches: ${game.session.latches.filter(l => l.activated).length}`, w / 2, h / 2 + 14);
+
+    const isLast = game.session.levelIndex >= LevelRegistry.length - 1;
+    const pulse = 0.5 + 0.5 * Math.sin(game.clock * 3);
+    ctx.font = `700 18px ${CONFIG.font}`;
+    ctx.fillStyle = `rgba(155, 231, 255, ${0.6 + pulse * 0.4})`;
+    ctx.fillText(isLast ? 'Press ENTER to return to menu' : 'Press ENTER for next level', w / 2, h / 2 + 70);
   }
 
   /* ------------------------------------------------------------------------
-     10. GAME FLOW
+     12. MAIN LOOP & BOOT
      ------------------------------------------------------------------------ */
 
   let lastTime = 0;
@@ -2963,15 +3502,26 @@
 
   function render() {
     const ctx = Renderer.ctx;
+    if (!ctx) return;
+
     Renderer.beginWorld();
     Environment.render(ctx, game.session.temperature);
-    if (game.currentLevel && (game.state === GameState.PLAYING || game.state === GameState.PAUSED || game.state === GameState.LEVEL_COMPLETE || game.state === GameState.GAME_OVER)) {
+
+    if (game.currentLevel && (
+      game.state === GameState.PLAYING ||
+      game.state === GameState.PAUSED ||
+      game.state === GameState.LEVEL_COMPLETE ||
+      game.state === GameState.GAME_OVER
+    )) {
       const shake = HazardSystem.renderShakeOffset(game.session);
       ctx.save();
       ctx.translate(shake.x, shake.y);
       game.currentLevel.render(ctx);
       ctx.restore();
     }
+
+    HUD.render(ctx);
+
     if (game.state === GameState.TITLE) renderTitleScene(ctx);
     else if (game.state === GameState.PAUSED) renderPausedScene(ctx);
     else if (game.state === GameState.GAME_OVER) renderGameOverScene(ctx);
@@ -2994,9 +3544,26 @@
     requestAnimationFrame(frame);
   }
 
-  /* ------------------------------------------------------------------------
-     11. BOOT
-     ------------------------------------------------------------------------ */
+  function bindHUDInput() {
+    window.addEventListener('pointerdown', (e) => {
+      if (game.state === GameState.TITLE || game.state === GameState.BOOT) return;
+      const wx = (e.clientX - Renderer.offsetX) / Renderer.scale;
+      const wy = (e.clientY - Renderer.offsetY) / Renderer.scale;
+      const id = HUD.hitTestButton(wx, wy);
+      if (id) {
+        e.preventDefault();
+        e.stopPropagation();
+        HUD.onPointerDown(wx, wy);
+      }
+    }, true);
+
+    window.addEventListener('pointermove', (e) => {
+      const wx = (e.clientX - Renderer.offsetX) / Renderer.scale;
+      const wy = (e.clientY - Renderer.offsetY) / Renderer.scale;
+      HUD.onPointerMove(wx, wy);
+      if (dom.canvas) dom.canvas.style.cursor = HUD.hoverId ? 'pointer' : 'default';
+    });
+  }
 
   function boot() {
     dom.canvas = document.getElementById('game');
@@ -3007,11 +3574,16 @@
       dom.canvas.style.inset = '0';
       dom.canvas.style.width = '100%';
       dom.canvas.style.height = '100%';
+      dom.canvas.style.background = '#050d16';
+      document.body.style.margin = '0';
+      document.body.style.overflow = 'hidden';
       document.body.appendChild(dom.canvas);
     }
     Renderer.init(dom.canvas);
     bindInput();
+    bindHUDInput();
     Environment.seed();
+    HUD.computeLayout();
     setState(GameState.TITLE);
     requestAnimationFrame(frame);
   }
@@ -3023,7 +3595,7 @@
   }
 
   /* ------------------------------------------------------------------------
-     12. SELF-TESTS (debug only)
+     13. SELF-TESTS
      ------------------------------------------------------------------------ */
 
   function runSelfTests() {
@@ -3039,11 +3611,18 @@
     assert('fairness bounds', ReactorHazardSystem.fairness.maxSimultaneousDanger <= 2);
     assert('refund on exact intact', CONFIG.moves.refundOnExact === 1);
     assert('move budget generous', CONFIG.level5.moves >= 28);
-    const pf = CONFIG.pressure;
-    assert('pressure thresholds ordered', pf.criticalThreshold < pf.dangerThreshold && pf.dangerThreshold < pf.warningThreshold);
-    assert('timer critical below warn', CONFIG.level5.timer.criticalRatio < CONFIG.level5.timer.warnRatio);
+    assert('pressure thresholds ordered',
+      CONFIG.pressure.criticalThreshold < CONFIG.pressure.dangerThreshold &&
+      CONFIG.pressure.dangerThreshold < CONFIG.pressure.warningThreshold);
+    assert('timer critical below warn',
+      CONFIG.level5.timer.criticalRatio < CONFIG.level5.timer.warnRatio);
     const lane0 = CONFIG.level5.corridor.lanes[0];
     assert('zone fits lane', CONFIG.level5.zoneWidth <= lane0.w && CONFIG.level5.zoneHeight <= lane0.h);
+
+    assert('HUD has layout', !!HUD.computeLayout());
+    assert('HUD buttons defined', HUD._layout && HUD._layout.buttons.length === 3);
+    assert('HUD pips defined', HUD._layout && HUD._layout.pips);
+    assert('HUD palette complete', !!(HUD.palette && HUD.palette.bg && HUD.palette.ice && HUD.palette.green));
 
     if (game.debug) {
       for (const r of results) console.log(`[SelfTest] ${r.pass ? 'PASS' : 'FAIL'} — ${r.name}`);
@@ -3051,11 +3630,11 @@
     return results;
   }
 
-  // Expose for debugging / external tooling
   window.__frostValve = {
-    CONFIG, GameState, game, Input, Renderer, Environment,
+    CONFIG, GameState, game, Input, Renderer, Environment, HUD,
     HazardSystem, PressureSystem, ReactorHazardSystem,
-    LevelRegistry, LevelManager, startGame, restartGame, nextLevel,
+    LevelRegistry, LevelManager,
+    startGame, restartGame, nextLevel, togglePause, goToMenu,
     runSelfTests,
   };
 
