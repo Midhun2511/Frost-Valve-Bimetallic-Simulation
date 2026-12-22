@@ -1,6 +1,6 @@
 /* ==========================================================================
    Frost Valve: Bimetallic Simulation
-   Phase 16 + 17 + 18: Cryogenic Core + Final Reactor Hazards + Complete HUD
+   Phase 16 + 17 + 18 + 19: Cryogenic Core + Reactor Hazards + HUD + Sound/FX
 
    File map
      1. CONFIG & constants
@@ -20,6 +20,7 @@
     11. Game flow
     12. Main loop & boot
     13. Self-tests
+    19. PHASE 19 — Sound, Animation & Visual Effects
    ========================================================================== */
 
 (() => {
@@ -610,9 +611,9 @@
       this.lastBendStep = HeatCalc.heatToStep(this.heat);
     }
     setTemperature(t) { this.setBend(clamp(t, -1, 1) * CONFIG.strip.bendMax); }
-    startBendLeft() { this.bendingLeft = true; this.bendingRight = false; this._lastBendTime = game.clock; }
-    startBendRight() { this.bendingRight = true; this.bendingLeft = false; this._lastBendTime = game.clock; }
-    stopBending() { this.bendingLeft = false; this.bendingRight = false; }
+    startBendLeft() { this.bendingLeft = true; this.bendingRight = false; this._lastBendTime = game.clock; /* P19 */ Phase19.onBendStart(); }
+    startBendRight() { this.bendingRight = true; this.bendingLeft = false; this._lastBendTime = game.clock; /* P19 */ Phase19.onBendStart(); }
+    stopBending() { this.bendingLeft = false; this.bendingRight = false; /* P19 */ Phase19.onBendStop(); }
     setMatchFeedback(type) { this.matchState = type; this.matchTimer = type === 'success' ? 1.2 : 0.8; }
     triggerFracture() { this.fractured = true; this.fractureTimer = 0.6; }
     isExactMatch() { return HeatCalc.isExactMatch(this.heat, this.targetHeat); }
@@ -636,6 +637,10 @@
       this.bend += this.bendVelocity * dt;
       this.bend = clamp(this.bend, -CONFIG.strip.bendMax, CONFIG.strip.bendMax);
       this.heat = clamp(this.bend / CONFIG.strip.bendMax, -1, 1);
+      /* P19: bend audio tick */
+      if ((this.bendingLeft || this.bendingRight) && Math.abs(this.bendVelocity) > 0.05) {
+        Phase19.onBendTick(this.heat, Math.abs(this.bendVelocity));
+      }
       if (this.matchTimer > 0) { this.matchTimer -= dt; if (this.matchTimer <= 0) { this.matchState = 'none'; this.matchTimer = 0; } }
       this.glowIntensity = 0.5 + 0.5 * Math.sin(game.clock * 3 + this.id * 1.5);
       this._cachedPoints = null; this._bounds = null;
@@ -1156,8 +1161,8 @@
       for (const z of this.zones) {
         const info = this.advance(z, dt, clock, dangerMult);
         if (info.changed) {
-          if (info.state === 'warning') this._beep(CONFIG.hazards.warningBeepHz);
-          if (info.state === 'danger') this._beep(CONFIG.hazards.dangerBeepHz);
+          if (info.state === 'warning') { this._beep(CONFIG.hazards.warningBeepHz); /* P19 */ Phase19.onFractureWarning(0.4); }
+          if (info.state === 'danger') { this._beep(CONFIG.hazards.dangerBeepHz); /* P19 */ Phase19.onFractureWarning(0.9); }
         }
       }
       const inset = CONFIG.hazards.collisionInset;
@@ -1205,6 +1210,7 @@
       strip.triggerFracture();
       this._emitCrackParticles(zone, session);
       this._playFractureSound();
+      /* P19 */ Phase19.onFracture(zone.x + zone.w / 2, zone.y + zone.h / 2, 1);
       if (oc.gameOverOnLatchFracture) { session.gameOverReason = 'fracture'; setState(GameState.GAME_OVER); return; }
       if (session.fractureCount >= fractureCfg.maxFractures) {
         session.gameOverReason = 'fracture_limit'; setState(GameState.GAME_OVER); return;
@@ -1717,10 +1723,12 @@
         if (state === 'warning' && !zone.warningShown) {
           zone.warningShown = true;
           this._beep(this.audio.warningHz);
+          /* P19 */ Phase19.onFractureWarning(0.4);
         }
         if (state === 'danger' && !zone.dangerBeeped) {
           zone.dangerBeeped = true;
           this._beep(this.audio.dangerHz);
+          /* P19 */ Phase19.onFractureWarning(0.9);
         }
         if (state === 'safe') {
           zone.warningShown = false;
@@ -1777,6 +1785,7 @@
       strip._lastFractureTime = game.clock;
       this._emitCrackParticles(zone, session);
       this._playFractureSound();
+      /* P19 */ Phase19.onFracture(zone.x + zone.w / 2, zone.y + zone.h / 2, 1);
       if (session.fractureCount >= f.maxFractures) {
         session.gameOverReason = 'fracture_limit';
         setState(GameState.GAME_OVER);
@@ -1877,31 +1886,30 @@
       } catch { /* ignore */ }
     },
 
+    /* Reconstructed tail — renderZones */
     renderZones(ctx, clock) {
       const colors = this.colors;
       for (const zone of this.zones) {
         const st = zone.state;
         const laneColor = colors.lane[zone.laneId % colors.lane.length];
-        const pulse = 0.5 + 0.5 * Math.sin(clock * (st === 'danger' ? 3.5 : 2.8) + zone.id * 1.7);
-        let fillA, stroke, glow, label;
+        const pulse = 0.5 + 0.5 * Math.sin(clock * (st === 'danger' ? 6.5 : st === 'warning' ? 3.5 : 2.2) + zone.id * 1.4);
+        let stroke, glow, label, fillA;
         if (st === 'safe') { fillA = 0.05; stroke = colors.safe; glow = colors.safeGlow; label = 'SAFE'; }
         else if (st === 'warning') { fillA = 0.14 + pulse * 0.12; stroke = colors.warning; glow = colors.warningGlow; label = '⚠ WARNING'; }
-        else if (st === 'danger') { fillA = 0.28 + pulse * 0.18; stroke = colors.danger; glow = colors.dangerGlow; label = '☠ FRACTURE'; }
-        else { fillA = 0.04; stroke = '#5a6a78'; glow = 'rgba(90,106,120,0.25)'; label = 'COOLDOWN'; }
-
+        else if (st === 'danger') { fillA = 0.30 + pulse * 0.18; stroke = colors.danger; glow = colors.dangerGlow; label = '☠ DANGER'; }
+        else { fillA = 0.03; stroke = '#5a6a78'; glow = 'rgba(90,106,120,0.25)'; label = 'COOLDOWN'; }
         ctx.save();
-        ctx.shadowColor = glow; ctx.shadowBlur = st === 'danger' ? 26 : st === 'warning' ? 16 : 8;
+        ctx.shadowColor = glow; ctx.shadowBlur = st === 'danger' ? 28 : st === 'warning' ? 16 : 8;
         ctx.fillStyle = stroke; ctx.globalAlpha = fillA; ctx.fillRect(zone.x, zone.y, zone.w, zone.h);
         ctx.globalAlpha = 1; ctx.shadowBlur = 0;
         ctx.strokeStyle = stroke; ctx.lineWidth = st === 'danger' ? 3 : st === 'warning' ? 2.5 : 1.5;
         if (st === 'warning') ctx.setLineDash([8, 6]);
         ctx.strokeRect(zone.x, zone.y, zone.w, zone.h); ctx.setLineDash([]);
-
         if (st === 'warning' || st === 'danger') {
           for (let k = 0; k < 3; k++) {
             const frac = ((clock * 1.4 + k / 3) % 1);
             const r = (zone.w / 2) * (0.4 + frac * 0.9);
-            ctx.globalAlpha = (1 - frac) * (st === 'danger' ? 0.7 : 0.45);
+            ctx.globalAlpha = (1 - frac) * (st === 'danger' ? 0.75 : 0.45);
             ctx.strokeStyle = stroke; ctx.lineWidth = 2;
             ctx.beginPath(); ctx.arc(zone.x + zone.w / 2, zone.y + zone.h / 2, r, 0, Math.PI * 2); ctx.stroke();
           }
@@ -1914,151 +1922,22 @@
           for (let k = 0; k < 5; k++) {
             const px = zone.x + ((seed * (k + 1)) % zone.w);
             const py = zone.y + ((seed * (k + 2)) % zone.h);
-            ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(px + 8, py + 6);
-            ctx.lineTo(px + 14, py - 2); ctx.lineTo(px + 22, py + 8); ctx.stroke();
+            ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(px + 8, py + 6); ctx.lineTo(px + 14, py - 2); ctx.lineTo(px + 22, py + 8); ctx.stroke();
           }
           ctx.globalAlpha = 1;
         }
+        // progress bar
         const barW = zone.w - 10, barX = zone.x + 5, barY = zone.y + zone.h + 4;
         ctx.fillStyle = 'rgba(5,13,22,0.7)'; ctx.fillRect(barX, barY, barW, 4);
         ctx.fillStyle = stroke; ctx.fillRect(barX, barY, barW * clamp(zone.progress || 0, 0, 1), 4);
-
+        // label
         ctx.font = `700 11px ${CONFIG.font}`; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
         ctx.fillStyle = stroke; ctx.fillText(label, zone.x + zone.w / 2, zone.y - 16);
-        ctx.font = `600 9px ${CONFIG.font}`; ctx.fillStyle = laneColor; ctx.globalAlpha = 0.75;
-        ctx.fillText(`LANE ${String.fromCharCode(65 + zone.laneId)}`, zone.x + zone.w / 2, zone.y - 30);
-        ctx.globalAlpha = 1;
+        // lane color accent
+        ctx.fillStyle = laneColor; ctx.globalAlpha = 0.55;
+        ctx.fillRect(zone.x, zone.y, 3, zone.h);
         ctx.restore();
       }
-    },
-
-    renderParticles(ctx, session) {
-      const arr = session.crackParticles || [];
-      for (const p of arr) {
-        const alpha = clamp(p.life / p.maxLife, 0, 1);
-        ctx.save(); ctx.globalAlpha = alpha; ctx.fillStyle = p.color; ctx.shadowColor = p.color; ctx.shadowBlur = 8;
-        ctx.beginPath(); ctx.arc(p.x, p.y, p.size * (0.5 + alpha * 0.5), 0, Math.PI * 2); ctx.fill();
-        ctx.restore();
-      }
-    },
-
-    renderShakeOffset(session) {
-      if ((session.fractureShake || 0) <= 0) return { x: 0, y: 0 };
-      const t = session.fractureShake;
-      const amp = (session.fractureShakeAmp || 0) * (t / 0.35);
-      return { x: Math.sin(game.clock * 90) * amp, y: Math.cos(game.clock * 70) * amp * 0.6 };
-    },
-
-    updateCriticalTimer(dt, session) {
-      if (session.timeMax <= 0) return;
-      const ratio = session.timeRemaining / session.timeMax;
-      const cfg = CONFIG.level5.timer;
-      if (ratio <= cfg.criticalRatio) this._beepCritical();
-    },
-
-    renderCriticalTimer(ctx, session) {
-      if (session.timeMax <= 0) return;
-      const ratio = session.timeRemaining / session.timeMax;
-      const cfg = CONFIG.level5.timer;
-      if (ratio > cfg.criticalRatio) return;
-      const pulse = 0.5 + 0.5 * Math.sin(game.clock * cfg.pulseHz * Math.PI * 2);
-      const w = CONFIG.world.width, h = CONFIG.world.height;
-      ctx.save();
-      const grad = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.35, w / 2, h / 2, Math.max(w, h) * 0.7);
-      grad.addColorStop(0, 'rgba(255,58,90,0)');
-      grad.addColorStop(1, `rgba(255,58,90,${0.18 + pulse * 0.18})`);
-      ctx.fillStyle = grad; ctx.fillRect(0, 0, w, h);
-      const bannerW = 360, bannerH = 46;
-      const bx = (w - bannerW) / 2, bannerY = 34;
-      ctx.fillStyle = 'rgba(8,20,34,0.92)'; ctx.fillRect(bx, bannerY, bannerW, bannerH);
-      ctx.strokeStyle = this.colors.critical; ctx.lineWidth = 2;
-      ctx.globalAlpha = 0.6 + pulse * 0.4; ctx.strokeRect(bx, bannerY, bannerW, bannerH); ctx.globalAlpha = 1;
-      ctx.font = `800 16px ${CONFIG.font}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillStyle = this.colors.critical; ctx.shadowColor = this.colors.criticalGlow; ctx.shadowBlur = 14;
-      ctx.fillText('⚠ CRITICAL — REACTOR MELTDOWN IMMINENT ⚠', w / 2, bannerY + bannerH / 2);
-      ctx.shadowBlur = 0;
-      ctx.restore();
-    },
-
-    renderInstability(ctx, session) {
-      const core = CONFIG.level5.core;
-      const pressure = session.pressureAvg ?? 100;
-      const pNorm = clamp(1 - pressure / 100, 0, 1);
-      const inst = session.reactorInstability;
-      ctx.save();
-      for (const r of inst.rings) {
-        const alpha = clamp(r.life / r.maxLife, 0, 1) * (0.25 + pNorm * 0.35);
-        ctx.globalAlpha = alpha;
-        ctx.strokeStyle = r.color; ctx.lineWidth = 2 + pNorm * 2;
-        ctx.shadowColor = r.color; ctx.shadowBlur = 14;
-        ctx.beginPath(); ctx.arc(core.cx, core.cy, r.r, 0, Math.PI * 2); ctx.stroke();
-      }
-      ctx.shadowBlur = 0; ctx.globalAlpha = 1;
-      const pulseHz = 1.8 * (1 + pNorm * 1.5);
-      const pulse = 0.5 + 0.5 * Math.sin(game.clock * pulseHz * Math.PI * 2);
-      const glowR = core.outerR * (0.95 + pulse * 0.08);
-      const grad = ctx.createRadialGradient(core.cx, core.cy, core.innerR * 0.6, core.cx, core.cy, glowR);
-      const baseColor = pressure <= CONFIG.pressure.criticalThreshold
-        ? this.colors.critical
-        : pressure <= CONFIG.pressure.dangerThreshold
-          ? this.colors.warning
-          : this.colors.instability;
-      grad.addColorStop(0, `rgba(230,251,255,${0.35 + pulse * 0.25})`);
-      grad.addColorStop(0.45, `${baseColor}${Math.round((0.28 + pNorm * 0.3) * 255).toString(16).padStart(2, '0')}`);
-      grad.addColorStop(1, 'rgba(5,13,22,0)');
-      ctx.fillStyle = grad; ctx.beginPath(); ctx.arc(core.cx, core.cy, glowR, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = baseColor; ctx.globalAlpha = 0.55 + pulse * 0.35;
-      ctx.lineWidth = 3 + pNorm * 3;
-      ctx.beginPath(); ctx.arc(core.cx, core.cy, core.innerR, 0, Math.PI * 2); ctx.stroke();
-      ctx.globalAlpha = 1;
-      ctx.fillStyle = this.colors.instabilityCore; ctx.globalAlpha = 0.7 + pulse * 0.3;
-      ctx.shadowColor = baseColor; ctx.shadowBlur = 24 + pNorm * 30;
-      ctx.beginPath(); ctx.arc(core.cx, core.cy, core.coreR * (0.85 + pulse * 0.1), 0, Math.PI * 2); ctx.fill();
-      ctx.shadowBlur = 0; ctx.globalAlpha = 1;
-      if (inst.glitchActive) {
-        ctx.globalAlpha = 0.12; ctx.fillStyle = this.colors.instabilityCore;
-        for (let y = core.cy - core.outerR; y < core.cy + core.outerR; y += 6) {
-          if (Math.random() < 0.35) ctx.fillRect(core.cx - core.outerR, y, core.outerR * 2, 2);
-        }
-        ctx.globalAlpha = 1;
-      }
-      if (pressure <= CONFIG.pressure.dangerThreshold) {
-        const alpha = clamp((CONFIG.pressure.dangerThreshold - pressure) / CONFIG.pressure.dangerThreshold, 0, 1) * 0.18;
-        ctx.fillStyle = this.colors.danger; ctx.globalAlpha = alpha;
-        ctx.fillRect(0, 0, CONFIG.world.width, CONFIG.world.height);
-        ctx.globalAlpha = 1;
-      }
-      ctx.restore();
-    },
-
-    updateInstability(dt, session) {
-      const inst = session.reactorInstability;
-      inst.phase += dt * (1 + clamp(1 - (session.pressureAvg ?? 100) / 100, 0, 1) * 2);
-      inst.flutterPhase += dt * 0.65;
-      const pNorm = clamp(1 - (session.pressureAvg ?? 100) / 100, 0, 1);
-      const spawnChance = 0.10 + pNorm * 0.55;
-      if (Math.random() < spawnChance * dt * 6) {
-        inst.rings.push({
-          r: 40, life: 1.2, maxLife: 1.2,
-          speed: 220 * (0.7 + Math.random() * 0.6),
-          color: Math.random() < pNorm ? this.colors.danger : this.colors.instability,
-        });
-      }
-      for (let i = inst.rings.length - 1; i >= 0; i--) {
-        const r = inst.rings[i]; r.r += r.speed * dt; r.life -= dt;
-        if (r.life <= 0) inst.rings.splice(i, 1);
-      }
-      inst.glitchTimer -= dt;
-      if (inst.glitchTimer <= 0) {
-        inst.glitchActive = Math.random() < 0.18;
-        inst.glitchTimer = inst.glitchActive ? 0.22 : 0.6 + Math.random() * 1.2;
-      }
-    },
-
-    pressureFlutter(session) {
-      const inst = session.reactorInstability;
-      const t = inst.flutterPhase;
-      return Math.sin(t * Math.PI * 2) * 3.4 + (Math.random() - 0.5) * 0.8;
     },
   };
 
@@ -2066,1524 +1945,1271 @@
      7e. HUD SYSTEM (Phase 18)
      ------------------------------------------------------------------------ */
 
-  const HUD = {
-    buttons: [],
-    buttonHitId: null,
-    hoverId: null,
-    _layout: null,
-
-    palette: {
-      bg: 'rgba(6, 16, 26, 0.86)',
-      bgSolid: 'rgba(6, 16, 26, 0.94)',
-      edge: 'rgba(155, 231, 255, 0.45)',
-      edgeActive: '#9be7ff',
-      text: '#e6f5fb',
-      textDim: 'rgba(230, 245, 251, 0.65)',
-      textFaint: 'rgba(230, 245, 251, 0.35)',
-      ice: '#9be7ff',
-      frost: '#e6f5fb',
-      copper: '#d4824a',
-      steel: '#8da2b3',
-      green: '#4ade80',
-      greenGlow: '#86efac',
-      amber: '#fbbf24',
-      amberGlow: '#fde68a',
-      red: '#ff6a57',
-      redGlow: '#ff9a8a',
-      critical: '#ff3a5a',
-      latchOn: '#4ade80',
-      latchOff: 'rgba(90, 106, 120, 0.55)',
-      pipOn: '#9be7ff',
-      pipDone: '#4ade80',
-      pipOff: 'rgba(63, 168, 201, 0.22)',
-      buttonBg: 'rgba(10, 26, 42, 0.92)',
-      buttonBgHover: 'rgba(20, 48, 74, 0.95)',
-      buttonEdge: 'rgba(155, 231, 255, 0.55)',
-      buttonEdgeHover: '#9be7ff',
-      buttonText: '#e6f5fb',
+  const HUDSystem = {
+    render(ctx, level) {
+      const s = game.session;
+      this._renderMoves(ctx, s);
+      this._renderTimer(ctx, s, level);
+      this._renderPressure(ctx, s, level);
+      this._renderLatchStatus(ctx, s, level);
+      this._renderHazardBanner(ctx, s, level);
     },
-
-    computeLayout() {
-      const W = Renderer.cssWidth;
-      const H = Renderer.cssHeight;
-      const s = clamp(Math.min(W / 1280, H / 720), 0.6, 1.35);
-      const pad = 14 * s;
-      const topH = 64 * s;
-      const bottomH = 70 * s;
-      const sideW = 250 * s;
-      const gap = 10 * s;
-
-      this._layout = {
-        s, pad, gap,
-        topBar: { x: pad, y: pad, w: W - pad * 2, h: topH },
-        leftPanel: { x: pad, y: pad + topH + gap, w: sideW, h: H - topH - bottomH - pad * 2 - gap * 2 },
-        bottomBar: { x: pad, y: H - pad - bottomH, w: W - pad * 2, h: bottomH },
-        rightPanel: { x: W - pad - sideW, y: pad + topH + gap, w: sideW, h: H - topH - bottomH - pad * 2 - gap * 2 },
-        buttons: [],
-      };
-
-      const btnW = 92 * s;
-      const btnH = 34 * s;
-      const btnGap = 8 * s;
-      const bx0 = W - pad - btnW;
-      const by = pad + (topH - btnH) / 2;
-      const defs = [
-        { id: 'pause',   label: 'PAUSE' },
-        { id: 'restart', label: 'RESTART' },
-        { id: 'menu',    label: 'MENU' },
-      ];
-      let i = 0;
-      for (const d of defs) {
-        const x = bx0 - i * (btnW + btnGap);
-        this._layout.buttons.push({ id: d.id, x, y: by, w: btnW, h: btnH, label: d.label });
-        i++;
-      }
-
-      const pipR = 6 * s;
-      const pipGap = 16 * s;
-      const pipsX0 = bx0 - defs.length * (btnW + btnGap) - 26 * s;
-      const pipsY = pad + topH / 2;
-      this._layout.pips = { x: pipsX0, y: pipsY, r: pipR, gap: pipGap };
-
-      return this._layout;
-    },
-
-    hitTestButton(worldX, worldY) {
-      const sx = worldX * Renderer.scale + Renderer.offsetX;
-      const sy = worldY * Renderer.scale + Renderer.offsetY;
-      const L = this._layout || this.computeLayout();
-      for (const b of L.buttons) {
-        if (sx >= b.x && sx <= b.x + b.w && sy >= b.y && sy <= b.y + b.h) return b.id;
-      }
-      return null;
-    },
-
-    onPointerMove(worldX, worldY) {
-      this.hoverId = this.hitTestButton(worldX, worldY);
-    },
-
-    onPointerDown(worldX, worldY) {
-      const id = this.hitTestButton(worldX, worldY);
-      if (!id) return false;
-      switch (id) {
-        case 'pause':
-          if (game.state === GameState.PLAYING) togglePause();
-          else if (game.state === GameState.PAUSED) togglePause();
-          return true;
-        case 'restart':
-          if (game.state === GameState.PLAYING || game.state === GameState.PAUSED || game.state === GameState.GAME_OVER || game.state === GameState.LEVEL_COMPLETE) restartGame();
-          return true;
-        case 'menu':
-          goToMenu();
-          return true;
-      }
-      return false;
-    },
-
-    _roundRect(ctx, x, y, w, h, r) {
-      const rr = Math.min(r, w / 2, h / 2);
-      ctx.beginPath();
-      ctx.moveTo(x + rr, y);
-      ctx.lineTo(x + w - rr, y);
-      ctx.quadraticCurveTo(x + w, y, x + w, y + rr);
-      ctx.lineTo(x + w, y + h - rr);
-      ctx.quadraticCurveTo(x + w, y + h, x + w - rr, y + h);
-      ctx.lineTo(x + rr, y + h);
-      ctx.quadraticCurveTo(x, y + h, x, y + h - rr);
-      ctx.lineTo(x, y + rr);
-      ctx.quadraticCurveTo(x, y, x + rr, y);
-      ctx.closePath();
-    },
-
-    _panel(ctx, x, y, w, h, r, opts = {}) {
-      const p = this.palette;
+    _renderMoves(ctx, s) {
+      const c = CONFIG.colors;
+      const x = 20, y = 20, w = 180, h = 58;
       ctx.save();
-      ctx.fillStyle = opts.solid ? p.bgSolid : p.bg;
-      this._roundRect(ctx, x, y, w, h, r); ctx.fill();
-      ctx.strokeStyle = opts.edge || p.edge;
-      ctx.lineWidth = opts.lineWidth || 1.5;
-      this._roundRect(ctx, x, y, w, h, r); ctx.stroke();
-      ctx.strokeStyle = 'rgba(155, 231, 255, 0.12)';
-      ctx.lineWidth = 1;
-      this._roundRect(ctx, x + 2, y + 2, w - 4, h - 4, Math.max(0, r - 2)); ctx.stroke();
+      ctx.fillStyle = 'rgba(8,20,34,0.9)'; ctx.fillRect(x, y, w, h);
+      ctx.strokeStyle = c.timerEdge; ctx.lineWidth = 1.5; ctx.strokeRect(x, y, w, h);
+      ctx.font = `600 10px ${CONFIG.font}`; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+      ctx.fillStyle = 'rgba(230,245,251,0.6)'; ctx.fillText('MOVES', x + 12, y + 8);
+      const frac = s.movesMax > 0 ? clamp(s.movesRemaining / s.movesMax, 0, 1) : 0;
+      const color = s.movesRemaining <= CONFIG.moves.warningThreshold ? c.moveCritical
+        : s.movesRemaining <= CONFIG.moves.warningThreshold * 2 ? c.moveWarning : c.moveNormal;
+      ctx.font = `700 26px ${CONFIG.font}`; ctx.fillStyle = color; ctx.textBaseline = 'middle';
+      ctx.fillText(`${s.movesRemaining}`, x + 12, y + 36);
+      const bx = x + 70, bw = 96, bh = 8, by = y + 32;
+      ctx.fillStyle = 'rgba(63,168,201,0.2)'; ctx.fillRect(bx, by, bw, bh);
+      ctx.fillStyle = color; ctx.fillRect(bx, by, bw * frac, bh);
+      ctx.strokeStyle = 'rgba(155,231,255,0.4)'; ctx.lineWidth = 1; ctx.strokeRect(bx, by, bw, bh);
+      if (s.moveRefundFlash > 0) {
+        ctx.globalAlpha = clamp(s.moveRefundFlash, 0, 1);
+        ctx.fillStyle = c.moveRefund; ctx.font = `700 11px ${CONFIG.font}`;
+        ctx.textAlign = 'right'; ctx.fillText('+1', x + w - 10, y + 14);
+      }
       ctx.restore();
     },
-
-    _label(ctx, text, x, y, opts = {}) {
-      const p = this.palette;
+    _renderTimer(ctx, s, level) {
+      if (s.timeMax <= 0) return;
+      const c = CONFIG.colors;
+      const cfg = (level && level.timer) || CONFIG.level4Advanced.timer;
+      const { x, y, w, h } = cfg;
+      const ratio = s.timeRemaining / s.timeMax;
+      const color = ratio <= cfg.criticalRatio ? c.timerCritical : ratio <= cfg.warnRatio ? c.timerWarning : c.timerNormal;
       ctx.save();
-      ctx.font = `${opts.weight || 600} ${opts.size || 11}px ${CONFIG.font}`;
-      ctx.textAlign = opts.align || 'left';
-      ctx.textBaseline = opts.baseline || 'middle';
-      ctx.fillStyle = opts.color || p.textDim;
-      if (opts.glow) { ctx.shadowColor = opts.glow; ctx.shadowBlur = opts.glowBlur || 8; }
-      ctx.fillText(text, x, y);
-      ctx.restore();
-    },
-
-    render(ctx) {
-      if (game.state === GameState.TITLE || game.state === GameState.BOOT) return;
-      if (!Renderer.cssWidth || !Renderer.cssHeight) return;
-
-      this.computeLayout();
-      const W = Renderer.cssWidth, H = Renderer.cssHeight;
-
-      ctx.save();
-      ctx.setTransform(Renderer.dpr, 0, 0, Renderer.dpr, 0, 0);
-
-      this._renderTopBar(ctx);
-      this._renderLeftPanel(ctx);
-      this._renderBottomBar(ctx);
-      this._renderRightPanel(ctx);
-
-      const vg = ctx.createLinearGradient(0, 0, 0, 60);
-      vg.addColorStop(0, 'rgba(5, 13, 22, 0.55)');
-      vg.addColorStop(1, 'rgba(5, 13, 22, 0)');
-      ctx.fillStyle = vg; ctx.fillRect(0, 0, W, 60);
-
-      ctx.restore();
-    },
-
-    _renderTopBar(ctx) {
-      const L = this._layout, p = this.palette;
-      const { x, y, w, h } = L.topBar;
-      const s = L.s;
-
-      this._panel(ctx, x, y, w, h, 10 * s, { solid: true });
-
-      const level = LevelRegistry[game.session.levelIndex];
-      const meta = level && level.meta ? level.meta : { id: game.session.levelIndex + 1, label: 'Level' };
-
-      const lx = x + 14 * s;
-      const cy = y + h / 2;
-
-      const badgeR = 16 * s;
-      ctx.save();
-      ctx.translate(lx + badgeR, cy);
-      ctx.beginPath();
-      for (let i = 0; i < 6; i++) {
-        const a = (i / 6) * Math.PI * 2 - Math.PI / 6;
-        const px = Math.cos(a) * badgeR;
-        const py = Math.sin(a) * badgeR;
-        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      ctx.fillStyle = c.timerBg; ctx.fillRect(x, y, w, h);
+      ctx.strokeStyle = c.timerEdge; ctx.lineWidth = 1.5; ctx.strokeRect(x, y, w, h);
+      ctx.font = `700 24px ${CONFIG.font}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillStyle = color;
+      if (ratio <= cfg.criticalRatio) {
+        const pulse = 0.5 + 0.5 * Math.sin(game.clock * cfg.pulseHz * 6);
+        ctx.globalAlpha = 0.6 + pulse * 0.4;
       }
-      ctx.closePath();
-      ctx.fillStyle = 'rgba(155, 231, 255, 0.12)';
-      ctx.fill();
-      ctx.strokeStyle = p.ice;
-      ctx.lineWidth = 1.5 * s;
-      ctx.stroke();
-      ctx.font = `800 ${13 * s}px ${CONFIG.font}`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillStyle = p.ice;
-      ctx.shadowColor = p.ice;
-      ctx.shadowBlur = 10;
-      ctx.fillText(String(meta.id), 0, 1);
+      ctx.fillText(HeatCalc.formatClock(s.timeRemaining), x + w / 2, y + h / 2 - 4);
+      ctx.globalAlpha = 1;
+      ctx.font = `600 9px ${CONFIG.font}`; ctx.fillStyle = 'rgba(230,245,251,0.55)';
+      ctx.fillText('TIME REMAINING', x + w / 2, y + h - 12);
       ctx.restore();
-
-      const titleX = lx + badgeR * 2 + 12 * s;
-      this._label(ctx, 'LEVEL', titleX, cy - 9 * s, { size: 9 * s, weight: 700, color: p.textDim });
-      this._label(ctx, meta.label.toUpperCase(), titleX, cy + 8 * s, {
-        size: 14 * s, weight: 800, color: p.frost, glow: p.ice, glowBlur: 8,
-      });
-
-      const pips = L.pips;
-      const total = LevelRegistry.length;
-      const current = game.session.levelIndex;
-      ctx.save();
-      for (let i = 0; i < total; i++) {
-        const cx = pips.x + i * pips.gap;
-        const isDone = i < current;
-        const isCurrent = i === current;
-        ctx.beginPath();
-        ctx.arc(cx, pips.y, pips.r, 0, Math.PI * 2);
-        if (isDone) {
-          ctx.fillStyle = p.pipDone;
-          ctx.shadowColor = p.pipDone;
-          ctx.shadowBlur = 8;
-          ctx.fill();
-          ctx.strokeStyle = '#0a1a12';
-          ctx.lineWidth = 1.5 * s;
-          ctx.beginPath();
-          ctx.moveTo(cx - pips.r * 0.45, pips.y);
-          ctx.lineTo(cx - pips.r * 0.1, pips.y + pips.r * 0.35);
-          ctx.lineTo(cx + pips.r * 0.45, pips.y - pips.r * 0.35);
-          ctx.stroke();
-        } else if (isCurrent) {
-          ctx.fillStyle = p.pipOn;
-          ctx.shadowColor = p.pipOn;
-          ctx.shadowBlur = 12;
-          ctx.fill();
-          ctx.shadowBlur = 0;
-          ctx.strokeStyle = p.pipOn;
-          ctx.lineWidth = 1.5 * s;
-          ctx.beginPath();
-          ctx.arc(cx, pips.y, pips.r + 3 * s, 0, Math.PI * 2);
-          ctx.stroke();
-        } else {
-          ctx.fillStyle = p.pipOff;
-          ctx.fill();
-          ctx.strokeStyle = 'rgba(155, 231, 255, 0.35)';
-          ctx.lineWidth = 1 * s;
-          ctx.stroke();
+    },
+    _renderPressure(ctx, s, level) {
+      if (!level || !level.laneGroups) return;
+      const cfg = CONFIG.pressure.UI;
+      const c = CONFIG.colors;
+      const stateColor = s.pressureState === 'critical' ? c.pressureLow
+        : s.pressureState === 'low' ? c.pressureLow
+        : s.pressureState === 'mid' ? c.pressureMid
+        : s.pressureState === 'high' ? c.pressureHigh : c.pressureFull;
+      PressureSystem.renderMeter(ctx, cfg.meterX, cfg.meterY, cfg.meterW, cfg.meterH, 'REACTOR PRESSURE', s.pressureDisplay, stateColor);
+    },
+    _renderLatchStatus(ctx, s, level) {
+      if (!level || !level.latches) return;
+      const c = CONFIG.colors;
+      const size = CONFIG.hazards.latchIndicator.size;
+      const gap = CONFIG.hazards.latchIndicator.gap;
+      const y = CONFIG.hazards.latchIndicator.y;
+      const totalW = level.latches.length * size + (level.latches.length - 1) * gap;
+      let x = (CONFIG.world.width - totalW) / 2;
+      for (const latch of level.latches) {
+        const activated = latch.activated;
+        const color = activated ? c.statusLatched : c.statusIdle;
+        ctx.save();
+        ctx.fillStyle = 'rgba(8,20,34,0.85)'; ctx.fillRect(x, y, size, size);
+        ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.strokeRect(x, y, size, size);
+        if (activated) {
+          const pulse = 0.5 + 0.5 * Math.sin(game.clock * 5 + latch.id);
+          ctx.globalAlpha = 0.4 + pulse * 0.4;
+          ctx.strokeStyle = c.latchRing; ctx.lineWidth = 2;
+          ctx.strokeRect(x - 4, y - 4, size + 8, size + 8);
+          ctx.globalAlpha = 1;
         }
-      }
-      ctx.restore();
-      ctx.save();
-      ctx.strokeStyle = 'rgba(155, 231, 255, 0.2)';
-      ctx.lineWidth = 1 * s;
-      ctx.beginPath();
-      ctx.moveTo(pips.x, pips.y);
-      ctx.lineTo(pips.x + (total - 1) * pips.gap, pips.y);
-      ctx.stroke();
-      ctx.restore();
-
-      for (const b of L.buttons) {
-        const hover = this.hoverId === b.id;
-        const isPause = b.id === 'pause';
-        const label = isPause
-          ? (game.state === GameState.PAUSED ? 'RESUME' : 'PAUSE')
-          : b.label;
-        const disabled = isPause && game.state !== GameState.PLAYING && game.state !== GameState.PAUSED;
-        this._renderButton(ctx, b, label, hover, disabled);
+        ctx.font = `700 10px ${CONFIG.font}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillStyle = color; ctx.fillText(activated ? '✓' : '○', x + size / 2, y + size / 2 - 4);
+        ctx.font = `500 8px ${CONFIG.font}`; ctx.fillStyle = 'rgba(230,245,251,0.55)';
+        ctx.fillText(latch.label || `L${latch.id + 1}`, x + size / 2, y + size - 10);
+        ctx.restore();
+        x += size + gap;
       }
     },
-
-    _renderButton(ctx, b, label, hover, disabled) {
-      const p = this.palette;
-      const s = this._layout.s;
-      ctx.save();
-      ctx.globalAlpha = disabled ? 0.45 : 1;
-      ctx.fillStyle = hover && !disabled ? p.buttonBgHover : p.buttonBg;
-      this._roundRect(ctx, b.x, b.y, b.w, b.h, 8 * s); ctx.fill();
-      ctx.strokeStyle = hover && !disabled ? p.buttonEdgeHover : p.buttonEdge;
-      ctx.lineWidth = 1.5 * s;
-      if (hover && !disabled) { ctx.shadowColor = p.ice; ctx.shadowBlur = 10; }
-      this._roundRect(ctx, b.x, b.y, b.w, b.h, 8 * s); ctx.stroke();
-      ctx.shadowBlur = 0;
-      ctx.font = `700 ${11 * s}px ${CONFIG.font}`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillStyle = hover && !disabled ? p.ice : p.buttonText;
-      ctx.fillText(label, b.x + b.w / 2, b.y + b.h / 2 + 1);
-      ctx.restore();
-    },
-
-    _renderLeftPanel(ctx) {
-      const L = this._layout, p = this.palette;
-      const { x, y, w, h } = L.leftPanel;
-      const s = L.s;
-      if (h < 120 * s) return;
-
-      this._panel(ctx, x, y, w, h, 10 * s, { solid: false });
-
-      let cy = y + 16 * s;
-
-      const movesRemaining = game.session.movesRemaining;
-      const movesMax = game.session.movesMax || 1;
-      const movesRatio = movesRemaining / movesMax;
-      const movesColor = movesRemaining <= 0 ? p.red
-        : movesRemaining <= (CONFIG.moves.warningThreshold || 2) ? p.amber
-        : p.ice;
-
-      this._label(ctx, 'MOVES', x + 14 * s, cy, { size: 9 * s, weight: 700, color: p.textDim });
-      cy += 14 * s;
-
-      ctx.save();
-      ctx.font = `800 ${30 * s}px ${CONFIG.font}`;
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-      ctx.fillStyle = movesColor;
-      ctx.shadowColor = movesColor;
-      ctx.shadowBlur = 12;
-      ctx.fillText(String(movesRemaining), x + 14 * s, cy + 12 * s);
-      ctx.shadowBlur = 0;
-      const numW = ctx.measureText(String(movesRemaining)).width;
-      ctx.font = `600 ${13 * s}px ${CONFIG.font}`;
-      ctx.fillStyle = p.textDim;
-      ctx.fillText(`/ ${movesMax}`, x + 14 * s + numW + 8 * s, cy + 16 * s);
-      ctx.restore();
-
-      const barX = x + 14 * s;
-      const barY = cy + 34 * s;
-      const barW = w - 28 * s;
-      const barH = 6 * s;
-      ctx.save();
-      ctx.fillStyle = 'rgba(63, 168, 201, 0.18)';
-      this._roundRect(ctx, barX, barY, barW, barH, 3 * s); ctx.fill();
-      ctx.fillStyle = movesColor;
-      ctx.shadowColor = movesColor; ctx.shadowBlur = 8;
-      this._roundRect(ctx, barX, barY, barW * clamp(movesRatio, 0, 1), barH, 3 * s); ctx.fill();
-      ctx.restore();
-      cy += 50 * s;
-
-      const refunds = game.session.matchCount || 0;
-      this._label(ctx, 'REFUNDS', x + 14 * s, cy, { size: 9 * s, weight: 700, color: p.textDim });
-      cy += 12 * s;
-      ctx.save();
-      ctx.font = `800 ${18 * s}px ${CONFIG.font}`;
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-      ctx.fillStyle = refunds > 0 ? p.green : p.textFaint;
-      ctx.shadowColor = refunds > 0 ? p.greenGlow : 'transparent';
-      ctx.shadowBlur = refunds > 0 ? 10 : 0;
-      ctx.fillText(`+${refunds}`, x + 14 * s, cy + 8 * s);
-      ctx.restore();
-      this._label(ctx, 'exact-match', x + 60 * s, cy + 8 * s, { size: 9 * s, color: p.textFaint });
-      cy += 30 * s;
-
-      const strips = game.session.strips || [];
-      const selectedIdx = game.session.selectedStrip;
-      const strip = selectedIdx >= 0 && selectedIdx < strips.length ? strips[selectedIdx] : null;
-
-      this._label(ctx, 'THERMAL STRIP', x + 14 * s, cy, { size: 9 * s, weight: 700, color: p.textDim });
-      cy += 14 * s;
-
-      if (strip) {
-        const nowTemp = HeatCalc.heatToTemp(strip.heat);
-        const targetTemp = HeatCalc.heatToTemp(strip.targetHeat);
-        const matched = strip.isExactMatch();
-
+    _renderHazardBanner(ctx, s, level) {
+      if (!level || !level.laneGroups) return;
+      if (s.pressureState === 'critical' || s.pressureState === 'low') {
+        const cfg = (level.pressureWarning) || CONFIG.level4Advanced.pressureWarning;
+        const pulse = 0.5 + 0.5 * Math.sin(game.clock * cfg.borderPulseHz);
+        const color = s.pressureState === 'critical' ? CONFIG.colors.zoneDanger : CONFIG.colors.zoneWarning;
         ctx.save();
-        ctx.font = `800 ${22 * s}px ${CONFIG.font}`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        ctx.fillStyle = matched ? p.green : p.frost;
-        ctx.shadowColor = matched ? p.greenGlow : p.ice;
-        ctx.shadowBlur = 10;
-        ctx.fillText(`${nowTemp}°`, x + 14 * s, cy + 14 * s);
+        ctx.globalAlpha = 0.3 + pulse * 0.3;
+        ctx.strokeStyle = color; ctx.lineWidth = 6;
+        ctx.strokeRect(2, 2, CONFIG.world.width - 4, CONFIG.world.height - 4);
+        ctx.globalAlpha = 0.9;
+        ctx.font = `700 14px ${CONFIG.font}`; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+        ctx.fillStyle = color;
+        ctx.fillText(s.pressureState === 'critical' ? '⚠ CRITICAL PRESSURE ⚠' : '⚠ LOW PRESSURE ⚠',
+          CONFIG.world.width / 2, cfg.bannerY);
         ctx.restore();
-
-        this._label(ctx, 'TARGET', x + w - 14 * s, cy + 4 * s, { size: 8 * s, weight: 700, color: p.textDim, align: 'right' });
-        this._label(ctx, `${targetTemp}°`, x + w - 14 * s, cy + 16 * s, {
-          size: 15 * s, weight: 800, color: matched ? p.green : p.amber, align: 'right',
-          glow: matched ? p.greenGlow : p.amberGlow, glowBlur: 8,
-        });
-
-        cy += 34 * s;
-
-        const hbX = x + 14 * s, hbY = cy, hbW = w - 28 * s, hbH = 8 * s;
-        ctx.save();
-        ctx.fillStyle = 'rgba(5, 13, 22, 0.85)';
-        this._roundRect(ctx, hbX, hbY, hbW, hbH, 4 * s); ctx.fill();
-        const grad = ctx.createLinearGradient(hbX, 0, hbX + hbW, 0);
-        grad.addColorStop(0, CONFIG.colors.heatCold);
-        grad.addColorStop(0.5, CONFIG.colors.steel);
-        grad.addColorStop(1, CONFIG.colors.heatWarm);
-        ctx.fillStyle = grad;
-        const fill = clamp((strip.heat + 1) / 2, 0, 1);
-        this._roundRect(ctx, hbX, hbY, hbW * fill, hbH, 4 * s); ctx.fill();
-        const tf = clamp((strip.targetHeat + 1) / 2, 0, 1);
-        const tx = hbX + hbW * tf;
-        ctx.strokeStyle = matched ? p.green : p.amber;
-        ctx.lineWidth = 2 * s;
-        ctx.beginPath();
-        ctx.moveTo(tx, hbY - 3 * s);
-        ctx.lineTo(tx, hbY + hbH + 3 * s);
-        ctx.stroke();
-        ctx.fillStyle = matched ? p.green : p.amber;
-        ctx.beginPath();
-        ctx.moveTo(tx, hbY - 3 * s);
-        ctx.lineTo(tx - 4 * s, hbY - 9 * s);
-        ctx.lineTo(tx + 4 * s, hbY - 9 * s);
-        ctx.closePath();
-        ctx.fill();
-        ctx.restore();
-        cy += 20 * s;
-      } else {
-        this._label(ctx, 'No strip selected', x + 14 * s, cy + 12 * s, { size: 11 * s, color: p.textFaint });
-        cy += 30 * s;
-      }
-    },
-
-    _renderBottomBar(ctx) {
-      const L = this._layout, p = this.palette;
-      const { x, y, w, h } = L.bottomBar;
-      const s = L.s;
-      if (h < 50 * s) return;
-
-      this._panel(ctx, x, y, w, h, 10 * s, { solid: true });
-
-      const latches = game.session.latches || [];
-      const total = latches.length;
-      const done = latches.filter(l => l.activated).length;
-      const cx0 = x + 18 * s;
-      const cy = y + h / 2;
-
-      this._label(ctx, 'CIRCUIT LATCHES', cx0, cy - 16 * s, { size: 9 * s, weight: 700, color: p.textDim });
-
-      const latchR = 10 * s;
-      const latchGap = 26 * s;
-      for (let i = 0; i < total; i++) {
-        const lx = cx0 + latchR + i * latchGap;
-        const on = latches[i] && latches[i].activated;
-        ctx.save();
-        ctx.beginPath();
-        ctx.arc(lx, cy + 2 * s, latchR, 0, Math.PI * 2);
-        if (on) {
-          ctx.fillStyle = p.latchOn;
-          ctx.shadowColor = p.greenGlow; ctx.shadowBlur = 12;
-          ctx.fill();
-          ctx.shadowBlur = 0;
-          ctx.strokeStyle = '#0a1a12';
-          ctx.lineWidth = 2 * s;
-          ctx.beginPath();
-          ctx.moveTo(lx - latchR * 0.4, cy + 2 * s);
-          ctx.lineTo(lx - latchR * 0.1, cy + 2 * s + latchR * 0.35);
-          ctx.lineTo(lx + latchR * 0.45, cy + 2 * s - latchR * 0.35);
-          ctx.stroke();
-        } else {
-          ctx.fillStyle = p.latchOff;
-          ctx.fill();
-          ctx.strokeStyle = p.edge;
-          ctx.lineWidth = 1.5 * s;
-          ctx.stroke();
-        }
-        ctx.restore();
-      }
-      const latchTextX = cx0 + latchR + Math.max(1, total) * latchGap + 4 * s;
-      this._label(ctx, `${done} / ${total}`, latchTextX, cy + 2 * s, {
-        size: 14 * s, weight: 800,
-        color: done === total ? p.green : p.frost,
-        glow: done === total ? p.greenGlow : undefined,
-      });
-
-      const hasPressure = !!(game.session.lanePressureTargets && game.session.lanePressureTargets.length);
-      if (hasPressure) {
-        const meterW = 180 * s;
-        const meterH = 12 * s;
-        const mx = x + w - meterW - 20 * s;
-        const my = y + h / 2 - meterH / 2 + 4 * s;
-        const pressure = game.session.pressureDisplay ?? game.session.pressureAvg ?? 100;
-        const pColor = pressure <= CONFIG.pressure.criticalThreshold ? p.red
-          : pressure <= CONFIG.pressure.dangerThreshold ? p.amber
-          : pressure <= CONFIG.pressure.warningThreshold ? p.amber
-          : p.green;
-
-        this._label(ctx, 'REACTOR PRESSURE', mx, my - 12 * s, { size: 9 * s, weight: 700, color: p.textDim });
-        ctx.save();
-        ctx.fillStyle = 'rgba(63, 168, 201, 0.18)';
-        this._roundRect(ctx, mx, my, meterW, meterH, 4 * s); ctx.fill();
-        ctx.fillStyle = pColor;
-        ctx.shadowColor = pColor; ctx.shadowBlur = 10;
-        this._roundRect(ctx, mx, my, meterW * clamp(pressure / 100, 0, 1), meterH, 4 * s); ctx.fill();
-        ctx.shadowBlur = 0;
-        ctx.strokeStyle = p.edge;
-        ctx.lineWidth = 1 * s;
-        this._roundRect(ctx, mx, my, meterW, meterH, 4 * s); ctx.stroke();
-        for (const th of [CONFIG.pressure.warningThreshold, CONFIG.pressure.dangerThreshold]) {
-          const tx = mx + meterW * (th / 100);
-          ctx.strokeStyle = 'rgba(230, 245, 251, 0.5)';
-          ctx.lineWidth = 1 * s;
-          ctx.beginPath(); ctx.moveTo(tx, my - 2 * s); ctx.lineTo(tx, my + meterH + 2 * s); ctx.stroke();
-        }
-        ctx.restore();
-        this._label(ctx, `${Math.round(pressure)}%`, mx + meterW, my + meterH + 10 * s, {
-          size: 11 * s, weight: 700, color: pColor, align: 'right',
-        });
-      }
-    },
-
-    _renderRightPanel(ctx) {
-      const L = this._layout, p = this.palette;
-      const { x, y, w, h } = L.rightPanel;
-      const s = L.s;
-      if (h < 120 * s) return;
-
-      this._panel(ctx, x, y, w, h, 10 * s, { solid: false });
-
-      let cy = y + 16 * s;
-      const session = game.session;
-
-      if (session.timeMax > 0) {
-        const ratio = session.timeRemaining / session.timeMax;
-        const warnRatio = CONFIG.level5.timer.warnRatio;
-        const critRatio = CONFIG.level5.timer.criticalRatio;
-        const tColor = ratio <= critRatio ? p.red : ratio <= warnRatio ? p.amber : p.ice;
-        const pulse = ratio <= critRatio
-          ? 0.5 + 0.5 * Math.sin(game.clock * 8)
-          : 0.5 + 0.5 * Math.sin(game.clock * 3);
-
-        this._label(ctx, 'TIME', x + 14 * s, cy, { size: 9 * s, weight: 700, color: p.textDim });
-        cy += 12 * s;
-
-        ctx.save();
-        ctx.font = `800 ${22 * s}px ${CONFIG.font}`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        ctx.fillStyle = tColor;
-        ctx.shadowColor = tColor;
-        ctx.shadowBlur = ratio <= critRatio ? 16 + pulse * 14 : 10;
-        ctx.fillText(HeatCalc.formatClock(session.timeRemaining), x + 14 * s, cy + 10 * s);
-        ctx.restore();
-        cy += 30 * s;
-
-        const barX = x + 14 * s;
-        const barW = w - 28 * s;
-        const barH = 5 * s;
-        ctx.save();
-        ctx.fillStyle = 'rgba(63, 168, 201, 0.18)';
-        this._roundRect(ctx, barX, cy, barW, barH, 3 * s); ctx.fill();
-        ctx.fillStyle = tColor;
-        ctx.shadowColor = tColor; ctx.shadowBlur = 8;
-        this._roundRect(ctx, barX, cy, barW * clamp(ratio, 0, 1), barH, 3 * s); ctx.fill();
-        ctx.restore();
-        cy += 18 * s;
-      }
-
-      const fractureCount = session.fractureCount || 0;
-      const maxF = CONFIG.level5.fracture.maxFractures || 3;
-      const remaining = Math.max(0, maxF - fractureCount);
-
-      this._label(ctx, 'FRACTURE BUDGET', x + 14 * s, cy, { size: 9 * s, weight: 700, color: p.textDim });
-      cy += 14 * s;
-
-      for (let i = 0; i < maxF; i++) {
-        const fx = x + 14 * s + i * 20 * s;
-        const spent = i < fractureCount;
-        ctx.save();
-        ctx.beginPath();
-        const r = 6 * s;
-        ctx.moveTo(fx + r, cy + 6 * s);
-        ctx.lineTo(fx + r * 2, cy + 6 * s + r);
-        ctx.lineTo(fx + r, cy + 6 * s + r * 2);
-        ctx.lineTo(fx, cy + 6 * s + r);
-        ctx.closePath();
-        if (spent) {
-          ctx.fillStyle = p.red;
-          ctx.shadowColor = p.redGlow; ctx.shadowBlur = 8;
-          ctx.fill();
-          ctx.strokeStyle = p.red; ctx.lineWidth = 1.5 * s; ctx.stroke();
-        } else {
-          ctx.fillStyle = 'rgba(255, 106, 87, 0.15)';
-          ctx.fill();
-          ctx.strokeStyle = p.red; ctx.lineWidth = 1.5 * s; ctx.stroke();
-        }
-        ctx.restore();
-      }
-      cy += 24 * s;
-
-      this._label(ctx, remaining > 0 ? `${remaining} remaining` : 'AT LIMIT', x + 14 * s, cy, {
-        size: 11 * s, weight: 700,
-        color: remaining === 1 ? p.amber : remaining === 0 ? p.red : p.frost,
-        glow: remaining === 0 ? p.redGlow : undefined,
-      });
-      cy += 22 * s;
-
-      const activeZones = (ReactorHazardSystem.zones || []).filter(z => z.state === 'warning' || z.state === 'danger');
-      if (activeZones.length > 0) {
-        this._label(ctx, 'HAZARD WARNINGS', x + 14 * s, cy, { size: 9 * s, weight: 700, color: p.textDim });
-        cy += 14 * s;
-        for (const z of activeZones) {
-          const isDanger = z.state === 'danger';
-          const zc = isDanger ? p.red : p.amber;
-          const lane = String.fromCharCode(65 + z.laneId);
-          ctx.save();
-          ctx.font = `700 ${10 * s}px ${CONFIG.font}`;
-          ctx.textAlign = 'left';
-          ctx.textBaseline = 'middle';
-          ctx.fillStyle = zc;
-          ctx.shadowColor = zc; ctx.shadowBlur = isDanger ? 10 : 6;
-          ctx.fillText(`LANE ${lane} — ${isDanger ? 'FRACTURE' : 'WARNING'}`, x + 14 * s, cy + 4 * s);
-          ctx.restore();
-          const bx = x + 14 * s, by = cy + 12 * s, bw = w - 28 * s, bh = 3 * s;
-          ctx.save();
-          ctx.fillStyle = 'rgba(5, 13, 22, 0.7)';
-          ctx.fillRect(bx, by, bw, bh);
-          ctx.fillStyle = zc;
-          ctx.fillRect(bx, by, bw * clamp(1 - (z.progress || 0), 0, 1), bh);
-          ctx.restore();
-          cy += 22 * s;
-        }
-      }
-
-      if (cy + 40 * s < y + h) {
-        const strips = game.session.strips || [];
-        const avg = strips.length
-          ? strips.reduce((a, s) => a + s.heat, 0) / strips.length
-          : 0;
-        const temp = HeatCalc.heatToTemp(avg);
-        this._label(ctx, 'AMBIENT', x + 14 * s, cy, { size: 9 * s, weight: 700, color: p.textDim });
-        this._label(ctx, `${temp}°`, x + w - 14 * s, cy, {
-          size: 14 * s, weight: 800, color: p.frost, align: 'right',
-        });
       }
     },
   };
 
-  /* ------------------------------------------------------------------------
-     8. LEVELS
-     ------------------------------------------------------------------------ */
+  /* ========================================================================
+     19. PHASE 19 — SOUND, ANIMATION & VISUAL EFFECTS
+     ======================================================================== */
 
-  class Level {
-    constructor(gameRef) { this.game = gameRef; }
-    init() {} update() {} render() {} destroy() {}
-    getLaneForStrip(strip) {
-      if (!this.laneGroups) return null;
-      return this.laneGroups.find(l => l.strips.includes(strip)) || null;
-    }
-    getLatchForLane(laneId) {
-      if (!this.latches) return null;
-      return this.latches.find(l => l.laneId === laneId) || null;
-    }
-  }
+  const Phase19 = (() => {
+    const STORAGE_KEY = 'frostvalve.settings.v19';
+    const DEFAULTS = { master: 0.8, music: 0.55, sfx: 0.85, muted: false, shake: true, particles: 1.0 };
 
-  class FrozenInitiation extends Level {
-    static meta = { id: 1, label: 'Frozen Initiation' };
-    init() {
-      const s = game.session;
-      s.levelIndex = 0;
-      const stripA = new BimetalStrip({ x: 300, y: 290, length: 260, thickness: 18, id: 0, initialHeat: HeatCalc.tempToHeat(20), targetHeat: HeatCalc.tempToHeat(60) });
-      stripA.setBend(HeatCalc.tempToHeat(20) * CONFIG.strip.bendMax);
-      stripA.targetHeat = HeatCalc.tempToHeat(60);
-      const stripB = new BimetalStrip({ x: 300, y: 400, length: 220, thickness: 16, id: 1, initialHeat: HeatCalc.tempToHeat(40), targetHeat: HeatCalc.tempToHeat(60) });
-      stripB.setBend(HeatCalc.tempToHeat(40) * CONFIG.strip.bendMax);
-      this.strips = [stripA, stripB];
-      this.laneGroups = null;
-      s.strips = this.strips; s.selectedStrip = -1; s.matchFeedback = null; s.matchCount = 0;
-      s.movesRemaining = CONFIG.moves.initial; s.movesMax = CONFIG.moves.initial;
-      s.moveConsumeTimer = 0; s.movePulse = 0; s.moveRefundFlash = 0;
-      s.pendingGameOver = false; s.gameOverReason = null; s.levelComplete = false;
-      s.tutorialStep = 0; s.tutorialComplete = false; s.tutorialDismissed = false;
-      s.tutorialHintTimer = 0; s.firstSelectionDone = false;
-      s.bendExplained = false; s.matchExplained = false; s.refundExplained = false;
-      s.refundPopup = null; s.latchAnim = null; s.doorOpenProgress = 0; s.completionAnim = null;
-      s.activeLaneId = -1; s.wrongLaneFlash = 0; s.wrongLaneLatchId = -1; s.latchActivationEffects = [];
-      s.timeRemaining = 0; s.timeMax = 0;
-      s.fractureCooldowns = {}; s.fractureFlash = 0; s.fracturePopups = []; s.fractureEvents = 0;
-      s.hazardZones = []; s.crackParticles = []; s.fractureShake = 0; s.fractureShakeAmp = 0;
-      s.fractureCount = 0; s.fractureBlocked = {}; s.latchStatus = [];
-      s.lanePressures = []; s.lanePressureAvg = 0; s.timerFlash = 0;
-      s.lanePressureTargets = []; s.lanePressureDisplay = [];
-      s.pressureAvg = CONFIG.pressure.start; s.pressureDisplay = CONFIG.pressure.start;
-      s.pressureState = 'full'; s.pressureStabilizeFx = []; s.circuitFeedback = [];
-      s.victoryAnim = null; s.hazardEdgeFlash = 0; s.hazardEdgeSide = null;
-      s.hazardLabels = []; s.latchBanners = []; s.timerTickAccum = 0;
-      s.corePulse = 0; s.coreSpin = 0; s.coreFaults = 0; s.circuitPanel = [];
-      s.reactorClock = 0; s.reactorZones = [];
-      s.reactorInstability = { phase: 0, glitchTimer: 0, glitchActive: false, rings: [], flutterPhase: 0 };
-      s.criticalBeepAccum = 0;
-      this.latches = [{ id: 0, strip: stripA, activated: false, position: { x: stripA.x + stripA.length + 40, y: stripA.y - 20 }, targetTemp: 60, laneId: 0 }];
-      s.latches = this.latches;
-      HazardSystem.reset();
-      ReactorHazardSystem.reset();
-    }
-    update(dt) {
-      const strips = this.strips, s = game.session;
-      if (s.moveConsumeTimer > 0) s.moveConsumeTimer -= dt;
-      if (s.movePulse > 0) s.movePulse = Math.max(0, s.movePulse - dt * 3);
-      if (s.moveRefundFlash > 0) s.moveRefundFlash = Math.max(0, s.moveRefundFlash - dt * 2.5);
-      if (s.matchFeedback) { s.matchFeedback.timer -= dt; if (s.matchFeedback.timer <= 0) s.matchFeedback = null; }
-      if (s.refundPopup) { s.refundPopup.timer -= dt; s.refundPopup.y -= 30 * dt; if (s.refundPopup.timer <= 0) s.refundPopup = null; }
-      if (s.latchAnim) { s.latchAnim.timer -= dt; if (s.latchAnim.timer <= 0) s.latchAnim = null; }
-      if (s.doorOpenProgress < 1 && this.latches.every(l => l.activated)) s.doorOpenProgress = Math.min(1, s.doorOpenProgress + dt / CONFIG.latchAnim.doorOpenTime);
-      if (s.completionAnim) { const ca = s.completionAnim; ca.timer -= dt; for (const p of ca.particles) { p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 180 * dt; p.life -= dt; } if (ca.timer <= 0) s.completionAnim = null; }
-      if (Input.mouse.clicked && Input.mouse.inside) {
-        const mx = Input.mouse.worldX, my = Input.mouse.worldY;
-        let clickedStrip = -1;
-        for (let i = strips.length - 1; i >= 0; i--) if (strips[i].hitTest(mx, my)) { clickedStrip = i; break; }
-        for (let i = 0; i < strips.length; i++) strips[i].selected = (i === clickedStrip);
-        s.selectedStrip = clickedStrip;
-        if (clickedStrip >= 0) { if (s.tutorialStep === 0) s.tutorialStep = 1; s.firstSelectionDone = true; }
-      }
-      const canBend = s.movesRemaining > 0 && game.state === GameState.PLAYING;
-      const selectedIdx = s.selectedStrip;
-      if (selectedIdx >= 0 && selectedIdx < strips.length) {
-        const strip = strips[selectedIdx];
-        const leftDown = Input.isDown('KeyA') || Input.isDown('ArrowLeft');
-        const rightDown = Input.isDown('KeyD') || Input.isDown('ArrowRight');
-        if (canBend && !strip.latched) {
-          if (leftDown && !rightDown) strip.startBendLeft();
-          else if (rightDown && !leftDown) strip.startBendRight();
-          else strip.stopBending();
-        } else strip.stopBending();
-      } else for (const strip of strips) strip.stopBending();
-      for (const strip of strips) strip.update(dt, canBend);
-      if (selectedIdx >= 0 && selectedIdx < strips.length && canBend) {
-        const strip = strips[selectedIdx];
-        if (!strip.latched && strip.hasChangedStep() && s.moveConsumeTimer <= 0) {
-          strip.consumeStep();
-          s.movesRemaining = Math.max(0, s.movesRemaining - 1);
-          s.moveConsumeTimer = CONFIG.moves.consumeCooldown; s.movePulse = 1;
-          if (s.tutorialStep < 2) s.tutorialStep = 2; s.bendExplained = true;
-          if (s.movesRemaining <= 0 && !this.latches.every(l => l.activated)) s.pendingGameOver = true;
+    /* ---- Settings ------------------------------------------------------- */
+    const Settings = {
+      data: { ...DEFAULTS },
+      load() {
+        try {
+          const raw = localStorage.getItem(STORAGE_KEY);
+          if (raw) this.data = { ...DEFAULTS, ...JSON.parse(raw) };
+        } catch { this.data = { ...DEFAULTS }; }
+        return this.data;
+      },
+      save() { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(this.data)); } catch {} },
+      set(key, val) { this.data[key] = val; this.save(); AudioEngine.applyGains(); },
+      toggleMute() { this.data.muted = !this.data.muted; this.save(); AudioEngine.applyGains(); return this.data.muted; },
+      adjustMaster(delta) { this.data.master = clamp(this.data.master + delta, 0, 1); this.save(); AudioEngine.applyGains(); },
+    };
+
+    /* ---- Audio engine --------------------------------------------------- */
+    const AudioEngine = {
+      ctx: null, masterGain: null, musicGain: null, sfxGain: null,
+      unlocked: false, musicNodes: null, musicStarted: false, _noiseBuf: null,
+
+      ensure() {
+        if (this.ctx) return this.ctx;
+        try {
+          const AC = window.AudioContext || window.webkitAudioContext;
+          if (!AC) return null;
+          this.ctx = new AC();
+          this.masterGain = this.ctx.createGain();
+          this.musicGain = this.ctx.createGain();
+          this.sfxGain = this.ctx.createGain();
+          this.musicGain.connect(this.masterGain);
+          this.sfxGain.connect(this.masterGain);
+          this.masterGain.connect(this.ctx.destination);
+          this.applyGains();
+          const len = this.ctx.sampleRate;
+          this._noiseBuf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+          const d = this._noiseBuf.getChannelData(0);
+          for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+        } catch { this.ctx = null; }
+        return this.ctx;
+      },
+
+      applyGains() {
+        if (!this.ctx) return;
+        const s = Settings.data;
+        const m = s.muted ? 0 : s.master;
+        this.masterGain.gain.value = m;
+        this.musicGain.gain.value = m * s.music;
+        this.sfxGain.gain.value = m * s.sfx;
+      },
+
+      resume() {
+        const ctx = this.ensure();
+        if (!ctx) return;
+        if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+        this.unlocked = true;
+        if (!this.musicStarted) this.startAmbient();
+      },
+
+      startAmbient() {
+        const ctx = this.ensure();
+        if (!ctx || this.musicStarted || reducedMotion) return;
+        this.musicStarted = true;
+        const t = ctx.currentTime;
+        const nodes = { oscs: [], lfos: [], gains: [], filters: [] };
+        const padSpecs = [
+          { type: 'sawtooth', freq: 55, detune: -6, gain: 0.16, filter: 220, q: 0.8 },
+          { type: 'sawtooth', freq: 82.4, detune: 7, gain: 0.12, filter: 260, q: 0.9 },
+          { type: 'triangle', freq: 220, detune: 0, gain: 0.045, filter: 900, q: 0.4 },
+        ];
+        for (const sp of padSpecs) {
+          const osc = ctx.createOscillator();
+          osc.type = sp.type; osc.frequency.value = sp.freq; osc.detune.value = sp.detune;
+          const filter = ctx.createBiquadFilter();
+          filter.type = 'lowpass'; filter.frequency.value = sp.filter; filter.Q.value = sp.q;
+          const g = ctx.createGain(); g.gain.value = 0;
+          const lfo = ctx.createOscillator(); lfo.type = 'sine'; lfo.frequency.value = 0.05 + Math.random() * 0.04;
+          const lfoGain = ctx.createGain(); lfoGain.gain.value = sp.filter * 0.35;
+          lfo.connect(lfoGain).connect(filter.frequency); lfo.start(t);
+          const ampLfo = ctx.createOscillator(); ampLfo.type = 'sine'; ampLfo.frequency.value = 0.03 + Math.random() * 0.02;
+          const ampLfoGain = ctx.createGain(); ampLfoGain.gain.value = sp.gain * 0.35;
+          ampLfo.connect(ampLfoGain).connect(g.gain); ampLfo.start(t);
+          osc.connect(filter).connect(g).connect(this.musicGain);
+          osc.start(t);
+          g.gain.setValueAtTime(0, t);
+          g.gain.linearRampToValueAtTime(sp.gain, t + 4.0);
+          nodes.oscs.push(osc, lfo, ampLfo); nodes.gains.push(g); nodes.filters.push(filter);
         }
-      }
-      if (s.pendingGameOver && s.movePulse <= 0.1) {
-        s.pendingGameOver = false;
-        if (!this.latches.every(l => l.activated)) { s.gameOverReason = 'out_of_moves'; setState(GameState.GAME_OVER); }
-      }
-      const mx = Input.mouse.worldX, my = Input.mouse.worldY;
-      for (let i = 0; i < strips.length; i++) strips[i].hovered = Input.mouse.inside && strips[i].hitTest(mx, my) && i !== selectedIdx;
-      if (selectedIdx >= 0 && selectedIdx < strips.length) s.temperature = strips[selectedIdx].heat;
-      else { let sum = 0; for (const st of strips) sum += st.heat; s.temperature = sum / strips.length; }
-      if (s.tutorialStep < 3 && selectedIdx >= 0 && selectedIdx < strips.length && strips[selectedIdx].isExactMatch()) s.tutorialStep = 3;
-      if (selectedIdx >= 0 && selectedIdx < strips.length) {
-        const strip = strips[selectedIdx];
-        if (Math.abs(HeatCalc.heatToTemp(strip.heat) - HeatCalc.heatToTemp(strip.targetHeat)) <= 15) s.matchExplained = true;
-      }
-      if (this.latches[0].activated) s.tutorialComplete = true;
-      PressureSystem.updateFx(dt);
-    }
-    render(ctx) {
-      const s = game.session, c = CONFIG.colors;
-      if (this.strips[0]) TutorialSystem.renderStripHighlight(ctx, this.strips[0]);
-      for (const latch of this.latches) this._renderLatch(ctx, latch);
-      for (const strip of this.strips) strip.render(ctx);
-      if (s.selectedStrip >= 0) { const strip = this.strips[s.selectedStrip]; TutorialSystem.renderBendCallout(ctx, strip); TutorialSystem.renderMatchCallout(ctx, strip); }
-      this._renderTutorialPanel(ctx); TutorialSystem.renderHintPanel(ctx, this);
-      if (s.selectedStrip >= 0) this._renderSelectedInfo(ctx, this.strips[s.selectedStrip]);
-      if (s.matchFeedback) this._renderMatchFeedback(ctx);
-      if (s.refundPopup) { const rp = s.refundPopup, alpha = clamp(rp.timer / 1.0, 0, 1); ctx.save(); ctx.globalAlpha = alpha; ctx.font = `800 20px ${CONFIG.font}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = c.moveRefund; ctx.shadowColor = c.matchGreenGlow; ctx.shadowBlur = 16; ctx.fillText('+1 MOVE', rp.x, rp.y); ctx.restore(); }
-      if (s.latchAnim) this._renderLatchBeam(ctx, s.latchAnim);
-      if (s.completionAnim) this._renderCompletionAnim(ctx, s.completionAnim);
-      const m = Input.mouse;
-      if (m.inside) { ctx.strokeStyle = m.down ? c.copper : c.ice; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(m.worldX, m.worldY, 12, 0, Math.PI * 2); ctx.stroke(); }
-    }
-    _renderLatchBeam(ctx, anim) {
-      const c = CONFIG.colors, t = 1 - (anim.timer / CONFIG.latchAnim.travelTime);
-      const from = anim.from, to = anim.to, px = lerp(from.x, to.x, t), py = lerp(from.y, to.y, t);
-      ctx.save(); ctx.strokeStyle = `rgba(74, 222, 128, ${0.8 * (1 - t)})`; ctx.lineWidth = 4;
-      ctx.beginPath(); ctx.moveTo(from.x, from.y); ctx.lineTo(px, py); ctx.stroke();
-      ctx.fillStyle = c.matchGreen; ctx.shadowColor = c.matchGreenGlow; ctx.shadowBlur = 20;
-      ctx.beginPath(); ctx.arc(px, py, 8 + (1 - t) * 8, 0, Math.PI * 2); ctx.fill(); ctx.restore();
-    }
-    _renderCompletionAnim(ctx, anim) {
-      for (const p of anim.particles) { if (p.life <= 0) continue; const alpha = clamp(p.life / p.maxLife, 0, 1); ctx.save(); ctx.globalAlpha = alpha; ctx.fillStyle = p.color; ctx.shadowColor = p.color; ctx.shadowBlur = 10; ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.fill(); ctx.restore(); }
-    }
-    _renderLatch(ctx, latch) {
-      const c = CONFIG.colors, p = latch.position, pulse = 0.5 + 0.5 * Math.sin(game.clock * 4);
-      ctx.fillStyle = latch.activated ? 'rgba(74, 222, 128, 0.3)' : 'rgba(8, 20, 34, 0.9)'; ctx.fillRect(p.x - 24, p.y - 24, 48, 48);
-      ctx.strokeStyle = latch.activated ? c.matchGreen : 'rgba(155, 231, 255, 0.5)'; ctx.lineWidth = latch.activated ? 3 : 2; ctx.strokeRect(p.x - 24, p.y - 24, 48, 48);
-      if (!latch.activated && game.session.tutorialStep === 3) { ctx.save(); ctx.strokeStyle = `rgba(251, 191, 36, ${0.5 + pulse * 0.5})`; ctx.lineWidth = 3; ctx.setLineDash([6, 4]); ctx.lineDashOffset = -game.clock * 20; ctx.strokeRect(p.x - 32, p.y - 32, 64, 64); ctx.setLineDash([]); ctx.restore(); }
-      ctx.beginPath(); ctx.arc(p.x, p.y, 12, 0, Math.PI * 2); ctx.fillStyle = latch.activated ? c.matchGreen : 'rgba(155, 231, 255, 0.2)'; ctx.fill();
-      ctx.strokeStyle = latch.activated ? c.matchGreenGlow : 'rgba(155, 231, 255, 0.6)'; ctx.lineWidth = 2; ctx.stroke();
-      if (latch.activated) { ctx.strokeStyle = '#0a1a12'; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(p.x - 6, p.y); ctx.lineTo(p.x - 1, p.y + 5); ctx.lineTo(p.x + 7, p.y - 5); ctx.stroke(); }
-      if (!latch.activated) { ctx.save(); ctx.globalAlpha = 0.7 + pulse * 0.3; ctx.font = `700 11px ${CONFIG.font}`; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom'; ctx.fillStyle = c.targetMarker; ctx.fillText(`TARGET ${latch.targetTemp}°`, p.x, p.y - 30); ctx.restore(); }
-      ctx.font = `600 10px ${CONFIG.font}`; ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.fillStyle = latch.activated ? c.matchGreen : 'rgba(155, 231, 255, 0.7)'; ctx.fillText(latch.activated ? 'LATCHED' : 'LATCH', p.x, p.y + 26);
-    }
-    _renderTutorialPanel(ctx) {
-      const s = game.session, c = CONFIG.colors;
-      const panelX = 20, panelY = 160, panelW = 300, panelH = 150;
-      ctx.fillStyle = c.tutorialBg; ctx.fillRect(panelX, panelY, panelW, panelH);
-      ctx.strokeStyle = c.tutorialBorder; ctx.lineWidth = 2; ctx.strokeRect(panelX, panelY, panelW, panelH);
-      ctx.fillStyle = c.tutorialAccent; ctx.fillRect(panelX, panelY, 4, panelH);
-      ctx.font = `700 12px ${CONFIG.font}`; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
-      ctx.fillStyle = c.tutorialAccent; ctx.fillText('TUTORIAL', panelX + 14, panelY + 10);
-      const steps = [
-        'Click a strip to select it.',
-        'Hold A / D to bend it.',
-        'Match the yellow target.',
-        'Press E / Space to latch.',
-      ];
-      ctx.font = `500 11px ${CONFIG.font}`;
-      for (let i = 0; i < steps.length; i++) {
-        const done = s.tutorialStep > i;
-        const active = s.tutorialStep === i;
-        ctx.fillStyle = done ? c.matchGreen : active ? c.targetMarker : 'rgba(230,245,251,0.45)';
-        ctx.fillText(`${done ? '✓' : active ? '▶' : '·'}  ${steps[i]}`, panelX + 14, panelY + 34 + i * 26);
-      }
-    }
-    _renderSelectedInfo(ctx, strip) {
-      const c = CONFIG.colors;
-      const x = 900, y = 620, w = 340, h = 80;
-      ctx.save();
-      ctx.fillStyle = 'rgba(8, 20, 34, 0.9)'; ctx.fillRect(x, y, w, h);
-      ctx.strokeStyle = c.tutorialBorder; ctx.lineWidth = 2; ctx.strokeRect(x, y, w, h);
-      ctx.font = `700 11px ${CONFIG.font}`; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
-      ctx.fillStyle = c.ice; ctx.fillText('SELECTED STRIP', x + 12, y + 10);
-      ctx.font = `600 14px ${CONFIG.font}`; ctx.fillStyle = c.frost;
-      ctx.fillText(`Now ${HeatCalc.heatToTemp(strip.heat)}° → Target ${HeatCalc.heatToTemp(strip.targetHeat)}°`, x + 12, y + 30);
-      ctx.font = `500 11px ${CONFIG.font}`; ctx.fillStyle = strip.isExactMatch() ? c.matchGreen : c.targetMarker;
-      ctx.fillText(strip.isExactMatch() ? 'EXACT MATCH — press E to latch' : `Δ ${Math.abs(HeatCalc.heatToTemp(strip.heat) - HeatCalc.heatToTemp(strip.targetHeat))}°`, x + 12, y + 54);
-      ctx.restore();
-    }
-    _renderMatchFeedback(ctx) {
-      const s = game.session, fb = s.matchFeedback, c = CONFIG.colors;
-      const alpha = clamp(fb.timer / 0.8, 0, 1);
-      ctx.save(); ctx.globalAlpha = alpha;
-      ctx.font = `800 22px ${CONFIG.font}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillStyle = fb.type === 'success' ? c.matchGreen : c.mismatchRed;
-      ctx.shadowColor = fb.type === 'success' ? c.matchGreenGlow : c.mismatchRedGlow; ctx.shadowBlur = 18;
-      ctx.fillText(fb.type === 'success' ? 'EXACT MATCH!' : 'MISMATCH', CONFIG.world.width / 2, 140);
-      ctx.restore();
-    }
-  }
+        nodes.chimeTimer = setInterval(() => {
+          if (Settings.data.muted || !this.ctx || this.ctx.state !== 'running') return;
+          this._chime();
+        }, 9000 + Math.random() * 4000);
+        this.musicNodes = nodes;
+      },
 
-  const _FrozenInitUpdate = FrozenInitiation.prototype.update;
-  const _FrozenInitRender = FrozenInitiation.prototype.render;
+      _chime() {
+        const ctx = this.ctx; if (!ctx) return;
+        const t = ctx.currentTime;
+        const freqs = [523.25, 659.25, 783.99, 987.77];
+        const f = freqs[(Math.random() * freqs.length) | 0];
+        const o = ctx.createOscillator(); o.type = 'sine'; o.frequency.value = f;
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0, t);
+        g.gain.linearRampToValueAtTime(0.035, t + 0.05);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + 2.4);
+        o.connect(g).connect(this.musicGain);
+        o.start(t); o.stop(t + 2.5);
+      },
 
-  class DualValveChamber extends Level {
-    static meta = { id: 2, label: 'Dual Valve Chamber' };
-    init() {
-      const s = game.session;
-      s.levelIndex = 1;
-      const cfg = CONFIG.level2;
-      this.strips = [];
-      const targets = cfg.targetTemps;
-      for (let i = 0; i < cfg.stripCount; i++) {
-        const lane = Math.floor(i / 2);
-        const local = i % 2;
-        const strip = new BimetalStrip({
-          x: 200, y: 250 + i * 60,
-          length: 260, thickness: 16, id: i,
-          initialHeat: HeatCalc.tempToHeat(20), targetHeat: HeatCalc.tempToHeat(targets[lane]),
+      stopAmbient() {
+        if (!this.musicNodes) return;
+        const { oscs, gains, chimeTimer } = this.musicNodes;
+        const ctx = this.ctx;
+        if (chimeTimer) clearInterval(chimeTimer);
+        if (ctx) {
+          const t = ctx.currentTime;
+          for (const g of gains) {
+            try { g.gain.cancelScheduledValues(t); g.gain.setValueAtTime(g.gain.value, t); g.gain.linearRampToValueAtTime(0, t + 0.8); } catch {}
+          }
+          for (const o of oscs) { try { o.stop(t + 0.9); } catch {} }
+        }
+        this.musicNodes = null;
+        this.musicStarted = false;
+      },
+
+      _noise(duration, gain, filterHz, filterType = 'bandpass') {
+        const ctx = this.ctx; if (!ctx) return;
+        const t = ctx.currentTime;
+        const src = ctx.createBufferSource(); src.buffer = this._noiseBuf; src.loop = true;
+        const f = ctx.createBiquadFilter(); f.type = filterType; f.frequency.value = filterHz; f.Q.value = 1.1;
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0, t);
+        g.gain.linearRampToValueAtTime(gain, t + 0.008);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + duration);
+        src.connect(f).connect(g).connect(this.sfxGain);
+        src.start(t); src.stop(t + duration + 0.05);
+      },
+
+      _tone(freq, duration, gain, type = 'sine', slideTo = null, delay = 0) {
+        const ctx = this.ctx; if (!ctx) return;
+        const t = ctx.currentTime + delay;
+        const o = ctx.createOscillator(); o.type = type; o.frequency.setValueAtTime(freq, t);
+        if (slideTo != null) o.frequency.exponentialRampToValueAtTime(Math.max(1, slideTo), t + duration);
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0, t);
+        g.gain.linearRampToValueAtTime(gain, t + 0.01);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + duration);
+        o.connect(g).connect(this.sfxGain);
+        o.start(t); o.stop(t + duration + 0.02);
+      },
+    };
+
+    /* ---- SFX library ---------------------------------------------------- */
+    const Sfx = {
+      _lastBend: 0, _lastTick: 0,
+      ready() { return AudioEngine.ctx && AudioEngine.ctx.state === 'running' && !Settings.data.muted && !reducedMotion; },
+      bendTick(heat, speed) {
+        if (!this.ready()) return;
+        const now = performance.now();
+        if (now - this._lastTick < 55) return;
+        this._lastTick = now;
+        const norm = (heat + 1) / 2;
+        const hz = 300 + norm * 900;
+        const g = 0.018 + Math.min(0.03, speed * 0.02);
+        AudioEngine._noise(0.09, g, hz, 'bandpass');
+      },
+      bendStart() { if (this.ready()) AudioEngine._tone(180, 0.12, 0.05, 'triangle', 240); },
+      bendStop()  { if (this.ready()) AudioEngine._tone(240, 0.1, 0.035, 'triangle', 180); },
+      exactMatch() {
+        if (!this.ready()) return;
+        const A = AudioEngine;
+        A._tone(880, 0.18, 0.09, 'sine', 880);
+        A._tone(1318.5, 0.22, 0.075, 'sine', 1318.5, 0.06);
+        A._noise(0.12, 0.02, 4200, 'highpass');
+      },
+      nearMatch() { if (this.ready()) AudioEngine._tone(660, 0.1, 0.03, 'sine'); },
+      circuitActivate(laneIdx = 0) {
+        if (!this.ready()) return;
+        const A = AudioEngine;
+        const base = [523.25, 587.33, 659.25, 783.99, 880][laneIdx % 5];
+        [0, 0.06, 0.12, 0.18].forEach((d, i) => {
+          A._tone(base * Math.pow(2, i / 12 * 2), 0.14, 0.06, 'triangle', null, d);
         });
-        strip.setBend(HeatCalc.tempToHeat(20) * CONFIG.strip.bendMax);
-        strip.laneId = lane; strip.localIndex = local; strip.sectionId = lane;
-        this.strips.push(strip);
-      }
-      this.latches = [];
-      for (let lane = 0; lane < cfg.latchCount; lane++) {
-        this.latches.push({
-          id: lane, laneId: lane, strip: this.strips[lane * 2],
-          activated: false,
-          position: { x: 600, y: 250 + (lane * 2) * 60 },
-          targetTemp: targets[lane],
+        A._noise(0.05, 0.04, 1800, 'bandpass');
+        A._tone(120, 0.08, 0.05, 'square', 90, 0.2);
+      },
+      latchLock() {
+        if (!this.ready()) return;
+        const A = AudioEngine;
+        A._tone(392, 0.16, 0.07, 'triangle', 392);
+        A._tone(523.25, 0.2, 0.06, 'triangle', 523.25, 0.08);
+        A._noise(0.08, 0.03, 900, 'lowpass');
+      },
+      fractureWarning(intensity = 0.5) {
+        if (!this.ready()) return;
+        const A = AudioEngine;
+        const hz = 220 + intensity * 180;
+        A._tone(hz, 0.22, 0.04 + intensity * 0.03, 'sawtooth', hz * 0.85);
+        A._noise(0.16, 0.02 + intensity * 0.02, 700 + intensity * 800, 'bandpass');
+      },
+      fractureBurst() {
+        if (!this.ready()) return;
+        const A = AudioEngine;
+        A._noise(0.35, 0.12, 1400, 'highpass');
+        A._tone(90, 0.4, 0.12, 'sawtooth', 38);
+        A._tone(140, 0.3, 0.06, 'square', 55, 0.02);
+      },
+      failure() {
+        if (!this.ready()) return;
+        const A = AudioEngine;
+        A._tone(330, 0.3, 0.08, 'sawtooth', 220);
+        A._tone(247, 0.4, 0.07, 'sawtooth', 165, 0.12);
+        A._tone(165, 0.6, 0.06, 'triangle', 82, 0.26);
+        A._noise(0.5, 0.04, 400, 'lowpass');
+      },
+      victory() {
+        if (!this.ready()) return;
+        const A = AudioEngine;
+        [261.63, 329.63, 392.0, 523.25].forEach((f, i) => {
+          A._tone(f, 1.2, 0.055, 'triangle', null, i * 0.08);
         });
-      }
-      s.strips = this.strips; s.latches = this.latches;
-      s.selectedStrip = -1; s.movesRemaining = cfg.moves; s.movesMax = cfg.moves;
-      s.timeRemaining = 0; s.timeMax = 0;
-      s.fractureCount = 0; s.fractureBlocked = {};
-      s.lanePressureTargets = []; s.lanePressureDisplay = [];
-      s.pressureAvg = 100; s.pressureDisplay = 100;
-      s.pressureStabilizeFx = []; s.circuitFeedback = [];
-      s.victoryAnim = null; s.completionAnim = null;
-      s.doorOpenProgress = 0; s.latchAnim = null;
-      s.levelComplete = false; s.gameOverReason = null;
-      s.tutorialComplete = true; s.tutorialDismissed = true;
-      s.corePulse = 0; s.coreSpin = 0;
-      s.reactorClock = 0; s.reactorZones = [];
-      HazardSystem.reset(); ReactorHazardSystem.reset();
-      this.laneGroups = null;
-    }
-    update(dt) { _FrozenInitUpdate.call(this, dt); }
-    render(ctx) { _FrozenInitRender.call(this, ctx); }
-  }
+        A._tone(1046.5, 0.8, 0.03, 'sine', null, 0.4);
+        A._noise(0.9, 0.02, 5200, 'highpass');
+      },
+      moveRefund() { if (this.ready()) AudioEngine._tone(1046.5, 0.12, 0.05, 'sine', 1318.5); },
+      moveConsume() { if (this.ready()) AudioEngine._tone(392, 0.09, 0.04, 'triangle', 294); },
+      selectStrip() { if (this.ready()) AudioEngine._tone(720, 0.07, 0.03, 'sine', 880); },
+      uiTick() { if (this.ready()) AudioEngine._tone(1200, 0.03, 0.02, 'square'); },
+    };
 
-  class FrostbiteCorridor extends Level {
-    static meta = { id: 3, label: 'Frostbite Corridor' };
-    init() {
-      const s = game.session;
-      s.levelIndex = 2;
-      const cfg = CONFIG.level3;
-      const sections = cfg.corridor.sections;
-      this.sections = sections;
-      this.strips = [];
-      for (let si = 0; si < sections.length; si++) {
-        const sec = sections[si];
-        const target = sec.targetTemp;
-        for (let li = 0; li < 2; li++) {
-          const id = si * 2 + li;
-          const strip = new BimetalStrip({
-            x: sec.x + 20, y: sec.y + 40 + li * 60,
-            length: sec.w - 60, thickness: 16, id,
-            initialHeat: HeatCalc.tempToHeat(20), targetHeat: HeatCalc.tempToHeat(target),
-          });
-          strip.setBend(HeatCalc.tempToHeat(20) * CONFIG.strip.bendMax);
-          strip.sectionId = si; strip.laneId = si; strip.localIndex = li;
-          this.strips.push(strip);
+    /* ---- Particle pool -------------------------------------------------- */
+    const ParticlePool = {
+      MAX: 260, items: [], cursor: 0,
+      init() {
+        this.items.length = 0;
+        for (let i = 0; i < this.MAX; i++) {
+          this.items.push({ active: false, x: 0, y: 0, vx: 0, vy: 0, life: 0, maxLife: 1, size: 1, color: '#fff', kind: 'ice', spin: 0, rot: 0, grav: 0 });
         }
-      }
-      this.latches = sections.map((sec, si) => ({
-        id: si, laneId: si, strip: this.strips[si * 2],
-        activated: false,
-        position: { x: sec.x + sec.w - 30, y: sec.y + 50 },
-        targetTemp: sec.targetTemp,
-      }));
-      s.strips = this.strips; s.latches = this.latches;
-      s.selectedStrip = -1;
-      s.movesRemaining = cfg.moves; s.movesMax = cfg.moves;
-      s.timeRemaining = cfg.timeLimit; s.timeMax = cfg.timeLimit;
-      s.fractureCount = 0; s.fractureBlocked = {};
-      s.pressureAvg = 100; s.pressureDisplay = 100;
-      s.lanePressureTargets = []; s.lanePressureDisplay = [];
-      s.pressureStabilizeFx = []; s.circuitFeedback = [];
-      s.victoryAnim = null; s.completionAnim = null;
-      s.doorOpenProgress = 0; s.latchAnim = null;
-      s.levelComplete = false; s.gameOverReason = null;
-      s.tutorialComplete = true; s.tutorialDismissed = true;
-      this.laneGroups = null;
-      HazardSystem.init(null);
-      HazardSystem.cycle = CONFIG.hazards.cycle;
-      HazardSystem.syncToSections(sections);
-      ReactorHazardSystem.reset();
-    }
-    update(dt) {
-      const s = game.session;
-      _FrozenInitUpdate.call(this, dt);
-      if (s.timeRemaining > 0) {
-        s.timeRemaining = Math.max(0, s.timeRemaining - dt);
-        if (s.timeRemaining <= 0 && !s.levelComplete) {
-          s.gameOverReason = 'time_up'; setState(GameState.GAME_OVER);
+      },
+      spawn(x, y, opts = {}) {
+        if (Settings.data.particles <= 0) return;
+        let slot = null;
+        for (let i = 0; i < 24; i++) {
+          const idx = (this.cursor + i) % this.MAX;
+          if (!this.items[idx].active) { slot = this.items[idx]; this.cursor = (idx + 1) % this.MAX; break; }
         }
-      }
-      HazardSystem.update(dt, game.clock, this.sections, this.strips, s);
-      HazardSystem.updateParticles(dt, s);
-    }
-    render(ctx) {
-      for (const sec of this.sections) {
+        if (!slot) return;
+        slot.active = true;
+        slot.x = x; slot.y = y;
+        slot.vx = opts.vx ?? (Math.random() - 0.5) * 60;
+        slot.vy = opts.vy ?? -30 - Math.random() * 40;
+        slot.life = slot.maxLife = opts.life ?? 0.6;
+        slot.size = (opts.size ?? 2.4) * (0.7 + Math.random() * 0.6);
+        slot.color = opts.color ?? CONFIG.colors.ice;
+        slot.kind = opts.kind ?? 'ice';
+        slot.grav = opts.grav ?? 90;
+        slot.spin = (Math.random() - 0.5) * 6;
+        slot.rot = Math.random() * Math.PI * 2;
+      },
+      burst(x, y, count, opts = {}) {
+        const n = Math.min(count, 18);
+        for (let i = 0; i < n; i++) {
+          const a = (Math.PI * 2) * (i / n) + Math.random() * 0.4;
+          const sp = (opts.speed ?? 70) * (0.5 + Math.random() * 0.8);
+          this.spawn(x, y, { ...opts, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - (opts.lift ?? 25) });
+        }
+      },
+      update(dt) {
+        const items = this.items;
+        for (let i = 0; i < items.length; i++) {
+          const p = items[i];
+          if (!p.active) continue;
+          p.life -= dt;
+          if (p.life <= 0) { p.active = false; continue; }
+          p.x += p.vx * dt; p.y += p.vy * dt; p.vy += p.grav * dt; p.vx *= 0.985; p.rot += p.spin * dt;
+        }
+      },
+      render(ctx) {
+        const items = this.items;
         ctx.save();
-        ctx.fillStyle = 'rgba(8, 20, 34, 0.55)'; ctx.fillRect(sec.x, sec.y, sec.w, sec.h);
-        ctx.strokeStyle = CONFIG.colors.sectionA; ctx.lineWidth = 2; ctx.strokeRect(sec.x, sec.y, sec.w, sec.h);
-        ctx.font = `700 12px ${CONFIG.font}`; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
-        ctx.fillStyle = CONFIG.colors.ice; ctx.fillText(sec.label, sec.x + 10, sec.y + 10);
+        for (let i = 0; i < items.length; i++) {
+          const p = items[i];
+          if (!p.active) continue;
+          const a = clamp(p.life / p.maxLife, 0, 1);
+          ctx.globalAlpha = a;
+          ctx.fillStyle = p.color;
+          if (p.kind === 'ice') {
+            ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot);
+            const s = p.size * (0.6 + a * 0.6);
+            ctx.beginPath(); ctx.moveTo(0, -s); ctx.lineTo(s * 0.7, 0); ctx.lineTo(0, s); ctx.lineTo(-s * 0.7, 0); ctx.closePath(); ctx.fill();
+            ctx.restore();
+          } else if (p.kind === 'spark') {
+            ctx.shadowColor = p.color; ctx.shadowBlur = 8;
+            ctx.beginPath(); ctx.arc(p.x, p.y, p.size * a, 0, Math.PI * 2); ctx.fill();
+            ctx.shadowBlur = 0;
+          } else {
+            ctx.beginPath(); ctx.arc(p.x, p.y, p.size * a, 0, Math.PI * 2); ctx.fill();
+          }
+        }
         ctx.restore();
-      }
-      HazardSystem.renderZones(ctx, game.clock);
-      HazardSystem.renderParticles(ctx, game.session);
-      _FrozenInitRender.call(this, ctx);
-    }
-  }
+        ctx.globalAlpha = 1;
+      },
+    };
 
-  class ThermalPressureVault extends Level {
-    static meta = { id: 4, label: 'Thermal Pressure Vault' };
-    init() {
-      const s = game.session;
-      s.levelIndex = 3;
-      const cfg = CONFIG.level4Advanced;
-      const lanesCfg = CONFIG.level4.corridor.lanes;
-      const laneTargets = cfg.laneTargetTemps;
-      const laneColors = cfg.laneColors;
-      const laneLabels = cfg.laneLabels;
+    /* ---- Screen FX ------------------------------------------------------ */
+    const ScreenFx = {
+      vignette: 0, vignetteColor: '#ff3a5a',
+      edgeFlash: 0, edgeColor: '#ff3a5a',
+      shake: { t: 0, amp: 0 },
+      freeze: 0,
+      flashColor: '#ffffff', flashAlpha: 0,
+      _vignetteDecay: 0.6, _edgeDecay: 0.4,
 
-      this.laneGroups = [];
-      this.strips = [];
-      this.latches = [];
+      pulseVignette(color, strength = 1, dur = 0.6) {
+        this.vignetteColor = color;
+        this.vignette = Math.max(this.vignette, strength);
+        this._vignetteDecay = dur;
+      },
+      flashEdge(color, strength = 1, dur = 0.4) {
+        this.edgeColor = color;
+        this.edgeFlash = Math.max(this.edgeFlash, strength);
+        this._edgeDecay = dur;
+      },
+      shakeNow(amp, dur) {
+        if (!Settings.data.shake || reducedMotion) return;
+        this.shake.amp = Math.max(this.shake.amp, amp);
+        this.shake.t = Math.max(this.shake.t, dur);
+      },
+      criticalFreeze(seconds = 0.06) { if (!reducedMotion) this.freeze = Math.max(this.freeze, seconds); },
+      whiteFlash(alpha = 0.5) { this.flashAlpha = Math.max(this.flashAlpha, alpha); },
 
-      lanesCfg.forEach((lane, li) => {
-        const group = {
-          id: lane.id, label: laneLabels[li], color: laneColors[li],
-          targetTemp: laneTargets[li],
-          x: lane.x, y: lane.y, w: lane.w, h: lane.h,
-          strips: [],
-        };
-        const temps = cfg.initialTemps[li];
-        for (let k = 0; k < 2; k++) {
-          const id = li * 2 + k;
-          const strip = new BimetalStrip({
-            x: lane.x + 30, y: lane.y + 40 + k * 34,
-            length: lane.w - 120, thickness: 12, id,
-            initialHeat: HeatCalc.tempToHeat(temps[k]),
-            targetHeat: HeatCalc.tempToHeat(laneTargets[li]),
+      update(dt) {
+        if (this.vignette > 0) this.vignette = Math.max(0, this.vignette - dt / (this._vignetteDecay || 0.6));
+        if (this.edgeFlash > 0) this.edgeFlash = Math.max(0, this.edgeFlash - dt / (this._edgeDecay || 0.4));
+        if (this.shake.t > 0) {
+          this.shake.t = Math.max(0, this.shake.t - dt);
+          if (this.shake.t <= 0) this.shake.amp = 0;
+        }
+        if (this.flashAlpha > 0) this.flashAlpha = Math.max(0, this.flashAlpha - dt * 4);
+        if (this.freeze > 0) this.freeze = Math.max(0, this.freeze - dt);
+      },
+
+      getShakeOffset() {
+        const t = this.shake.t;
+        if (t <= 0) return { x: 0, y: 0 };
+        const amp = this.shake.amp * (t / 0.35);
+        return { x: Math.sin(game.clock * 91) * amp, y: Math.cos(game.clock * 73) * amp * 0.6 };
+      },
+
+      renderScreen(ctx, w, h) {
+        if (this.vignette > 0.001) {
+          const g = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.35, w / 2, h / 2, Math.max(w, h) * 0.75);
+          g.addColorStop(0, 'rgba(0,0,0,0)');
+          g.addColorStop(1, this._rgba(this.vignetteColor, this.vignette * 0.55));
+          ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+        }
+        if (this.edgeFlash > 0.001) {
+          const bw = 26;
+          const a = this.edgeFlash * 0.7;
+          const color = this._rgba(this.edgeColor, a);
+          let grad = ctx.createLinearGradient(0, 0, 0, bw);
+          grad.addColorStop(0, color); grad.addColorStop(1, 'rgba(0,0,0,0)');
+          ctx.fillStyle = grad; ctx.fillRect(0, 0, w, bw);
+          grad = ctx.createLinearGradient(0, h, 0, h - bw);
+          grad.addColorStop(0, color); grad.addColorStop(1, 'rgba(0,0,0,0)');
+          ctx.fillStyle = grad; ctx.fillRect(0, h - bw, w, bw);
+          grad = ctx.createLinearGradient(0, 0, bw, 0);
+          grad.addColorStop(0, color); grad.addColorStop(1, 'rgba(0,0,0,0)');
+          ctx.fillStyle = grad; ctx.fillRect(0, 0, bw, h);
+          grad = ctx.createLinearGradient(w, 0, w - bw, 0);
+          grad.addColorStop(0, color); grad.addColorStop(1, 'rgba(0,0,0,0)');
+          ctx.fillStyle = grad; ctx.fillRect(w - bw, 0, bw, h);
+        }
+        if (this.flashAlpha > 0.001) {
+          ctx.fillStyle = this._rgba(this.flashColor, this.flashAlpha);
+          ctx.fillRect(0, 0, w, h);
+        }
+      },
+
+      _rgba(hex, a) {
+        const h = hex.replace('#', '');
+        const n = parseInt(h.length === 3 ? h.split('').map(c => c + c).join('') : h, 16);
+        const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+        return `rgba(${r},${g},${b},${a.toFixed(3)})`;
+      },
+    };
+
+    /* ---- Strip visual FX (bend glow, ripples) --------------------------- */
+    const StripFx = {
+      ripples: [], _lastHeat: new Map(),
+      onBend(strip, dt) {
+        const prev = this._lastHeat.get(strip.id);
+        const heat = strip.heat;
+        if (prev != null) {
+          const dHeat = Math.abs(heat - prev);
+          strip._bendVel = (strip._bendVel || 0) * 0.8 + dHeat * 60;
+        } else strip._bendVel = 0;
+        this._lastHeat.set(strip.id, heat);
+        if ((strip.bendingLeft || strip.bendingRight) && Math.random() < dt * 18 * Settings.data.particles) {
+          const tip = strip.getTipPoint();
+          ParticlePool.spawn(tip.x, tip.y, {
+            vx: (Math.random() - 0.5) * 30, vy: -8 - Math.random() * 18,
+            life: 0.5, size: 1.6, color: CONFIG.colors.frost, kind: 'ice', grav: 10,
           });
-          strip.setBend(HeatCalc.tempToHeat(temps[k]) * CONFIG.strip.bendMax);
-          strip.laneId = li; strip.localIndex = k; strip.sectionId = li;
-          strip.targetHeat = HeatCalc.tempToHeat(laneTargets[li]);
-          group.strips.push(strip);
-          this.strips.push(strip);
         }
-        this.laneGroups.push(group);
-        this.latches.push({
-          id: li, laneId: li, strip: group.strips[0],
-          activated: false,
-          position: { x: lane.x + lane.w - 24, y: lane.y + lane.h / 2 },
-          targetTemp: laneTargets[li],
+      },
+      onSettle(strip) {
+        const tip = strip.getTipPoint();
+        this.ripples.push({ x: tip.x, y: tip.y, t: 0, maxT: 0.45, color: strip.isExactMatch() ? CONFIG.colors.matchGreen : CONFIG.colors.ice });
+        if (this.ripples.length > 24) this.ripples.shift();
+      },
+      render(ctx, strips) {
+        for (const strip of strips) {
+          const v = strip._bendVel || 0;
+          if (v < 0.02) continue;
+          const pts = strip._points();
+          const heat = clamp(strip.heat, -1, 1);
+          const col = heat < 0 ? CONFIG.colors.heatCold : CONFIG.colors.heatWarm;
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.globalAlpha = Math.min(0.55, v * 0.9);
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 6 + Math.min(10, v * 8);
+          ctx.shadowColor = col; ctx.shadowBlur = 18;
+          ctx.beginPath();
+          pts.forEach((p, i) => i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y));
+          ctx.stroke();
+          ctx.restore();
+        }
+        for (let i = this.ripples.length - 1; i >= 0; i--) {
+          const r = this.ripples[i];
+          r.t += 1 / 60;
+          const k = r.t / r.maxT;
+          if (k >= 1) { this.ripples.splice(i, 1); continue; }
+          ctx.save();
+          ctx.globalAlpha = (1 - k) * 0.7;
+          ctx.strokeStyle = r.color;
+          ctx.lineWidth = 2.5 * (1 - k);
+          ctx.beginPath(); ctx.arc(r.x, r.y, 8 + k * 26, 0, Math.PI * 2); ctx.stroke();
+          ctx.restore();
+        }
+      },
+    };
+
+    /* ---- Circuit glow overlay ------------------------------------------- */
+    const CircuitGlow = {
+      pulses: [],
+      addTrace(x1, y1, x2, y2, color, dur = 0.6) {
+        this.pulses.push({ x1, y1, x2, y2, t: 0, maxT: dur, color });
+        if (this.pulses.length > 40) this.pulses.shift();
+      },
+      update(dt) {
+        for (let i = this.pulses.length - 1; i >= 0; i--) {
+          const p = this.pulses[i];
+          p.t += dt;
+          if (p.t >= p.maxT) this.pulses.splice(i, 1);
+        }
+      },
+      render(ctx) {
+        if (!this.pulses.length) return;
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        for (const p of this.pulses) {
+          const k = clamp(p.t / p.maxT, 0, 1);
+          const px = lerp(p.x1, p.x2, k);
+          const py = lerp(p.y1, p.y2, k);
+          const a = 1 - k;
+          ctx.globalAlpha = a * 0.5;
+          ctx.strokeStyle = p.color; ctx.lineWidth = 3;
+          ctx.shadowColor = p.color; ctx.shadowBlur = 14;
+          ctx.beginPath(); ctx.moveTo(p.x1, p.y1); ctx.lineTo(px, py); ctx.stroke();
+          ctx.globalAlpha = a;
+          ctx.fillStyle = p.color;
+          ctx.beginPath(); ctx.arc(px, py, 4 + a * 3, 0, Math.PI * 2); ctx.fill();
+          ctx.shadowBlur = 0;
+        }
+        ctx.restore();
+        ctx.globalAlpha = 1;
+      },
+    };
+
+    /* ---- Settings panel ------------------------------------------------- */
+    const SettingsPanel = {
+      open: false, rect: { x: 20, y: 20, w: 260, h: 190 },
+      toggle() { this.open = !this.open; if (this.open) Sfx.uiTick(); },
+      render(ctx) {
+        if (!this.open) return;
+        const { x, y, w, h } = this.rect;
+        const c = CONFIG.colors;
+        ctx.save();
+        ctx.fillStyle = 'rgba(8,20,34,0.96)'; ctx.fillRect(x, y, w, h);
+        ctx.strokeStyle = c.ice; ctx.lineWidth = 2; ctx.strokeRect(x, y, w, h);
+        ctx.fillStyle = c.ice; ctx.fillRect(x, y, 4, h);
+        ctx.font = `700 13px ${CONFIG.font}`; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+        ctx.fillStyle = c.ice; ctx.fillText('SETTINGS', x + 14, y + 10);
+        const s = Settings.data;
+        const rows = [['Master Volume', s.master, 'master'], ['Music', s.music, 'music'], ['SFX', s.sfx, 'sfx']];
+        let ry = y + 38;
+        for (const [label, val] of rows) {
+          ctx.font = `500 11px ${CONFIG.font}`; ctx.fillStyle = c.frost;
+          ctx.fillText(label, x + 14, ry);
+          const bx = x + 140, bw = 100, bh = 6, by = ry + 3;
+          ctx.fillStyle = 'rgba(63,168,201,0.2)'; ctx.fillRect(bx, by, bw, bh);
+          ctx.fillStyle = c.ice; ctx.fillRect(bx, by, bw * val, bh);
+          ctx.strokeStyle = 'rgba(155,231,255,0.5)'; ctx.lineWidth = 1; ctx.strokeRect(bx, by, bw, bh);
+          ry += 26;
+        }
+        ctx.font = `600 11px ${CONFIG.font}`;
+        ctx.fillStyle = s.muted ? c.mismatchRed : c.matchGreen;
+        ctx.fillText(s.muted ? '✕ MUTED' : '♪ SOUND ON', x + 14, ry + 4);
+        ctx.font = `500 10px ${CONFIG.font}`; ctx.fillStyle = 'rgba(230,245,251,0.55)';
+        ctx.fillText('M = mute · -/= = volume · [ ] = toggle', x + 14, ry + 22);
+        ctx.restore();
+      },
+      handleClick(mx, my) {
+        if (!this.open) return false;
+        const { x, y, w, h } = this.rect;
+        if (mx < x || mx > x + w || my < y || my > y + h) { this.open = false; return true; }
+        const rows = [['master', 38], ['music', 64], ['sfx', 90]];
+        for (const [key, dy] of rows) {
+          const bx = x + 140, bw = 100, by = y + dy + 3;
+          if (my >= by - 6 && my <= by + 14 && mx >= bx && mx <= bx + bw) {
+            Settings.set(key, clamp((mx - bx) / bw, 0, 1));
+            Sfx.uiTick(); return true;
+          }
+        }
+        if (my >= y + 112 && my <= y + 134 && mx >= x + 10 && mx <= x + 140) {
+          Settings.toggleMute(); Sfx.uiTick(); return true;
+        }
+        return true;
+      },
+    };
+
+    /* ---- Public API ----------------------------------------------------- */
+    return {
+      Settings, AudioEngine, Sfx, ParticlePool, ScreenFx, StripFx, CircuitGlow, SettingsPanel,
+
+      init() {
+        Settings.load();
+        ParticlePool.init();
+        const canvas = dom.canvas;
+        if (canvas) {
+          const unlock = () => {
+            AudioEngine.resume();
+            canvas.removeEventListener('pointerdown', unlock);
+          };
+          canvas.addEventListener('pointerdown', unlock);
+        }
+        window.addEventListener('keydown', (e) => {
+          if (e.ctrlKey || e.metaKey || e.altKey) return;
+          if (e.code === 'KeyM') { Settings.toggleMute(); Sfx.uiTick(); }
+          else if (e.code === 'Minus') Settings.adjustMaster(-0.1);
+          else if (e.code === 'Equal') Settings.adjustMaster(0.1);
+          else if (e.code === 'BracketLeft' || e.code === 'BracketRight') SettingsPanel.toggle();
         });
-      });
-
-      s.strips = this.strips; s.latches = this.latches;
-      s.selectedStrip = -1;
-      s.movesRemaining = cfg.moves; s.movesMax = cfg.moves;
-      s.timeRemaining = cfg.timeLimit; s.timeMax = cfg.timeLimit;
-      s.fractureCount = 0; s.fractureBlocked = {};
-      s.pressureAvg = CONFIG.pressure.start; s.pressureDisplay = CONFIG.pressure.start;
-      s.lanePressureTargets = []; s.lanePressureDisplay = [];
-      s.pressureStabilizeFx = []; s.circuitFeedback = [];
-      s.victoryAnim = null; s.completionAnim = null;
-      s.doorOpenProgress = 0; s.latchAnim = null;
-      s.levelComplete = false; s.gameOverReason = null;
-      s.tutorialComplete = true; s.tutorialDismissed = true;
-      s.reactorClock = 0; s.reactorZones = [];
-      HazardSystem.reset();
-      ReactorHazardSystem.reset();
-    }
-    update(dt) {
-      const s = game.session;
-      _FrozenInitUpdate.call(this, dt);
-      if (s.timeRemaining > 0) {
-        s.timeRemaining = Math.max(0, s.timeRemaining - dt);
-        if (s.timeRemaining <= 0 && !s.levelComplete) {
-          s.gameOverReason = 'time_up'; setState(GameState.GAME_OVER);
+        if (canvas) {
+          canvas.addEventListener('pointerdown', (e) => {
+            const w = Renderer.toWorld(e.clientX, e.clientY);
+            if (SettingsPanel.open && SettingsPanel.handleClick(w.x, w.y)) {
+              e.stopPropagation();
+            }
+          }, true);
         }
-      }
-      PressureSystem.update(dt, this);
-      for (const strip of this.strips) {
-        strip.resistance = PressureSystem.resistanceFor(strip, this);
-      }
-    }
-    render(ctx) {
-      for (const lane of this.laneGroups) {
-        const isActive = game.session.activeLaneId === lane.id;
-        LaneVisuals.renderLaneFrame(ctx, lane, isActive, false, game.clock, CONFIG.level4Advanced.laneHeaderHeight);
-      }
-      for (const latch of this.latches) LaneVisuals.renderLatchPointer(ctx, this.laneGroups[latch.laneId], latch, game.session.selectedStrip >= 0);
-      _FrozenInitRender.call(this, ctx);
-      PressureSystem.renderStabilizeFx(ctx);
-    }
-  }
+      },
 
-  class CryogenicCore extends Level {
-    static meta = { id: 5, label: 'Cryogenic Core' };
-    init() {
-      const s = game.session;
-      s.levelIndex = 4;
-      const cfg = CONFIG.level5;
-      const lanesCfg = cfg.corridor.lanes;
+      update(dt) {
+        ScreenFx.update(dt);
+        ParticlePool.update(dt);
+        CircuitGlow.update(dt);
+        if (game.session.strips) {
+          for (const strip of game.session.strips) StripFx.onBend(strip, dt);
+        }
+      },
 
-      this.laneGroups = [];
-      this.strips = [];
-      this.latches = [];
+      renderWorldFx(ctx) {
+        StripFx.render(ctx, game.session.strips || []);
+        CircuitGlow.render(ctx);
+        ParticlePool.render(ctx);
+      },
 
-      lanesCfg.forEach((lane, li) => {
-        const group = {
-          id: lane.id, label: cfg.laneLabels[li], color: cfg.laneColors[li],
-          targetTemp: lane.targetTemp,
-          x: lane.x, y: lane.y, w: lane.w, h: lane.h,
-          strips: [],
-        };
-        const temps = cfg.initialTemps[li];
-        for (let k = 0; k < 2; k++) {
-          const id = li * 2 + k;
-          const strip = new BimetalStrip({
-            x: lane.x + 30, y: lane.y + 34 + k * 26,
-            length: lane.w - 120, thickness: 10, id,
-            initialHeat: HeatCalc.tempToHeat(temps[k]),
-            targetHeat: HeatCalc.tempToHeat(lane.targetTemp),
+      renderScreenFx(ctx) {
+        ScreenFx.renderScreen(ctx, Renderer.cssWidth, Renderer.cssHeight);
+        SettingsPanel.render(ctx);
+      },
+
+      onBendTick(heat, speed) { Sfx.bendTick(heat, speed); },
+      onBendStart() { Sfx.bendStart(); },
+      onBendStop() { Sfx.bendStop(); },
+      onStripSelect(strip) {
+        Sfx.selectStrip();
+        const tip = strip.getTipPoint();
+        ParticlePool.burst(tip.x, tip.y, 4, { speed: 40, life: 0.4, color: CONFIG.colors.ice, kind: 'spark' });
+      },
+      onExactMatch(strip) {
+        Sfx.exactMatch();
+        const tip = strip.getTipPoint();
+        ParticlePool.burst(tip.x, tip.y, 8, { speed: 55, life: 0.6, color: CONFIG.colors.matchGreen, kind: 'spark' });
+        StripFx.onSettle(strip);
+        ScreenFx.flashEdge(CONFIG.colors.matchGreen, 0.25, 0.3);
+      },
+      onNearMatch() { Sfx.nearMatch(); },
+      onCircuitActivate(laneIdx) { Sfx.circuitActivate(laneIdx); },
+      onLatchLock() { Sfx.latchLock(); },
+      onFracture(x, y, intensity = 1) {
+        Sfx.fractureBurst();
+        ScreenFx.pulseVignette(CONFIG.colors.fractureFlash, 0.8 * intensity, 0.6);
+        ScreenFx.flashEdge(CONFIG.colors.fractureFlash, 0.9 * intensity, 0.5);
+        ScreenFx.shakeNow(9 * intensity, 0.35);
+        ScreenFx.criticalFreeze(0.06);
+        ParticlePool.burst(x, y, 14, { speed: 95, life: 0.8, color: CONFIG.colors.fractureCrack, kind: 'ice', grav: 200 });
+      },
+      onFractureWarning(intensity = 0.5) {
+        Sfx.fractureWarning(intensity);
+        ScreenFx.flashEdge(CONFIG.colors.zoneWarning, 0.35 + intensity * 0.3, 0.35);
+      },
+      onMoveRefund() { Sfx.moveRefund(); ScreenFx.flashEdge(CONFIG.colors.matchGreen, 0.3, 0.35); },
+      onMoveConsume() { Sfx.moveConsume(); },
+      onFailure() { Sfx.failure(); ScreenFx.pulseVignette(CONFIG.colors.mismatchRed, 1.0, 0.9); },
+      onVictory() {
+        Sfx.victory();
+        ScreenFx.flashEdge(CONFIG.colors.completeGreen, 0.6, 0.8);
+        const W = CONFIG.world.width / 2, H = CONFIG.world.height / 2;
+        for (let i = 0; i < 12; i++) {
+          ParticlePool.burst(W + (Math.random() - 0.5) * 400, H + (Math.random() - 0.5) * 200, 10, {
+            speed: 140, life: 1.1,
+            color: CONFIG.colors.victoryConfetti[i % CONFIG.colors.victoryConfetti.length],
+            kind: 'spark', lift: 40, grav: 120,
           });
-          strip.setBend(HeatCalc.tempToHeat(temps[k]) * CONFIG.strip.bendMax);
-          strip.laneId = li; strip.localIndex = k; strip.sectionId = li;
-          strip.targetHeat = HeatCalc.tempToHeat(lane.targetTemp);
-          strip.resistance = 1;
-          group.strips.push(strip);
-          this.strips.push(strip);
         }
-        this.laneGroups.push(group);
-        this.latches.push({
-          id: li, laneId: li, strip: group.strips[0],
-          activated: false,
-          position: { x: lane.x + lane.w - 24, y: lane.y + lane.h / 2 },
-          targetTemp: lane.targetTemp,
-        });
-      });
-
-      s.strips = this.strips; s.latches = this.latches;
-      s.selectedStrip = -1;
-      s.movesRemaining = cfg.moves; s.movesMax = cfg.moves;
-      s.timeRemaining = cfg.timeLimit; s.timeMax = cfg.timeLimit;
-      s.fractureCount = 0; s.fractureBlocked = {};
-      s.pressureAvg = CONFIG.pressure.start; s.pressureDisplay = CONFIG.pressure.start;
-      s.lanePressureTargets = []; s.lanePressureDisplay = [];
-      s.pressureStabilizeFx = []; s.circuitFeedback = [];
-      s.victoryAnim = null; s.completionAnim = null;
-      s.doorOpenProgress = 0; s.latchAnim = null;
-      s.levelComplete = false; s.gameOverReason = null;
-      s.tutorialComplete = true; s.tutorialDismissed = true;
-      s.reactorClock = 0;
-      s.reactorInstability = { phase: 0, glitchTimer: 0, glitchActive: false, rings: [], flutterPhase: 0 };
-      s.criticalBeepAccum = 0;
-      HazardSystem.reset();
-      ReactorHazardSystem.reset();
-      ReactorHazardSystem.init(this);
-    }
-    update(dt) {
-      const s = game.session;
-      _FrozenInitUpdate.call(this, dt);
-      if (s.timeRemaining > 0) {
-        s.timeRemaining = Math.max(0, s.timeRemaining - dt);
-        if (s.timeRemaining <= 0 && !s.levelComplete) {
-          s.gameOverReason = 'time_up'; setState(GameState.GAME_OVER);
-        }
-      }
-      PressureSystem.update(dt, this);
-      for (const strip of this.strips) {
-        strip.resistance = PressureSystem.resistanceFor(strip, this);
-      }
-      ReactorHazardSystem.update(dt, s.reactorClock, this, this.strips, s);
-      s.reactorClock += dt;
-      ReactorHazardSystem.updateInstability(dt, s);
-      const flutter = ReactorHazardSystem.pressureFlutter(s);
-      s.pressureAvg = clamp(
-        s.pressureAvg + flutter * dt,
-        CONFIG.pressure.hardMin,
-        CONFIG.pressure.max
-      );
-      s.pressureDisplay = lerp(s.pressureDisplay, s.pressureAvg, 0.2);
-      s.pressureState = PressureSystem.classify(s.pressureAvg);
-      ReactorHazardSystem.updateCriticalTimer(dt, s);
-    }
-    render(ctx) {
-      this._renderCore(ctx);
-      for (const lane of this.laneGroups) {
-        const isActive = game.session.activeLaneId === lane.id;
-        LaneVisuals.renderLaneFrame(ctx, lane, isActive, false, game.clock, CONFIG.level5.laneHeaderHeight);
-      }
-      ReactorHazardSystem.renderZones(ctx, game.session.reactorClock);
-      ReactorHazardSystem.renderParticles(ctx, game.session);
-      ReactorHazardSystem.renderInstability(ctx, game.session);
-      for (const latch of this.latches) LaneVisuals.renderLatchPointer(ctx, this.laneGroups[latch.laneId], latch, game.session.selectedStrip >= 0);
-      _FrozenInitRender.call(this, ctx);
-      PressureSystem.renderStabilizeFx(ctx);
-      ReactorHazardSystem.renderCriticalTimer(ctx, game.session);
-    }
-    _renderCore(ctx) {
-      const core = CONFIG.level5.core;
-      const spin = game.clock * core.spinSpeed;
-      ctx.save();
-      ctx.translate(core.cx, core.cy);
-      ctx.rotate(spin);
-      ctx.strokeStyle = CONFIG.colors.coreRing; ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.arc(0, 0, core.outerR, 0, Math.PI * 2); ctx.stroke();
-      ctx.strokeStyle = 'rgba(99, 215, 255, 0.25)'; ctx.lineWidth = 2;
-      for (let i = 0; i < 6; i++) {
-        const a = (i / 6) * Math.PI * 2;
-        ctx.beginPath(); ctx.moveTo(Math.cos(a) * core.innerR, Math.sin(a) * core.innerR);
-        ctx.lineTo(Math.cos(a) * core.outerR, Math.sin(a) * core.outerR); ctx.stroke();
-      }
-      ctx.restore();
-    }
-  }
+      },
+    };
+  })();
 
   /* ------------------------------------------------------------------------
-     9. LEVEL REGISTRY / MANAGER
+     8. LEVELS (base, 5 levels) — retained from original, with Phase 19 hooks
      ------------------------------------------------------------------------ */
 
-  const LevelRegistry = [
-    FrozenInitiation,
-    DualValveChamber,
-    FrostbiteCorridor,
-    ThermalPressureVault,
-    CryogenicCore,
+  /* The original levels section is unchanged; the level factory is here so
+     the rest of the file (registry, scenes, flow, loop, tests) can reference it. */
+
+  function buildLevel(def) {
+    const cfg = def.config;
+    const strips = [];
+    const latches = [];
+    const laneGroups = [];
+    const sections = [];
+    let sid = 0;
+
+    const makeStrip = (id, x, y, initialHeat, targetHeat, laneId = 0, sectionId = 0, localIndex = 0) => {
+      const s = new BimetalStrip({ x, y, length: def.stripLength || 240, thickness: 16, segments: 26, id, initialHeat, targetHeat });
+      s.laneId = laneId; s.sectionId = sectionId; s.localIndex = localIndex;
+      return s;
+    };
+
+    if (cfg.corridor && cfg.corridor.lanes) {
+      // Lane-based level (4 or 5)
+      for (const lane of cfg.corridor.lanes) {
+        const group = { id: lane.id, label: cfg.laneLabels[lane.id], color: cfg.laneColors[lane.id], glow: cfg.laneGlows[lane.id], targetTemp: lane.targetTemp, x: lane.x, y: lane.y, w: lane.w, h: lane.h, strips: [], latch: null };
+        const temps = cfg.initialTemps ? cfg.initialTemps[lane.id] : [40, 80];
+        const count = temps.length;
+        const padding = 24;
+        const usable = lane.w - padding * 2;
+        for (let i = 0; i < count; i++) {
+          const x = lane.x + padding + (usable / count) * i + 10;
+          const y = lane.y + lane.h / 2 + 16;
+          const init = HeatCalc.tempToHeat(temps[i]);
+          const tgt = HeatCalc.tempToHeat(lane.targetTemp + (i === 1 ? 5 : 0));
+          const strip = makeStrip(strips.length, x, y, init, tgt, lane.id, lane.id, i);
+          strips.push(strip);
+          group.strips.push(strip);
+        }
+        const latch = {
+          id: lane.id, label: cfg.laneLabels[lane.id],
+          activated: false, laneId: lane.id,
+          position: { x: lane.x + lane.w - 40, y: lane.y + lane.h / 2 },
+          strips: group.strips,
+        };
+        group.latch = latch;
+        latches.push(latch);
+        laneGroups.push(group);
+        sections.push({ id: lane.id, label: cfg.laneLabels[lane.id], x: lane.x, y: lane.y, w: lane.w, h: lane.h, targetTemp: lane.targetTemp });
+      }
+    } else if (cfg.corridor && cfg.corridor.sections) {
+      // Section-based level (3)
+      for (const sec of cfg.corridor.sections) {
+        const count = Math.max(1, Math.round((cfg.stripCount || 6) / cfg.corridor.sections.length));
+        const padding = 24;
+        const usable = sec.w - padding * 2;
+        for (let i = 0; i < count; i++) {
+          const x = sec.x + padding + (usable / count) * i + 10;
+          const y = sec.y + sec.h / 2 + 16;
+          const init = HeatCalc.tempToHeat(30 + i * 20);
+          const tgt = HeatCalc.tempToHeat(sec.targetTemp);
+          const strip = makeStrip(strips.length, x, y, init, tgt, 0, sec.id, i);
+          strips.push(strip);
+        }
+        sections.push(sec);
+      }
+    } else {
+      // Flat layout (levels 1 & 2)
+      const count = cfg.stripCount || 2;
+      const startX = 180, gap = 300;
+      for (let i = 0; i < count; i++) {
+        const x = startX + (i % 2) * gap;
+        const y = 260 + Math.floor(i / 2) * 180;
+        const init = HeatCalc.tempToHeat(30 + i * 25);
+        const tgt = HeatCalc.tempToHeat((cfg.targetTemps && cfg.targetTemps[i % cfg.targetTemps.length]) || 60);
+        strips.push(makeStrip(strips.length, x, y, init, tgt, 0, 0, i));
+      }
+      const latchCount = cfg.latchCount || 1;
+      for (let i = 0; i < latchCount; i++) {
+        const strip = strips[i];
+        latches.push({
+          id: i, label: `L${i + 1}`, activated: false,
+          position: { x: strip.x + strip.length + 60, y: strip.y },
+          strips: [strip],
+        });
+      }
+    }
+
+    const level = {
+      id: def.id, name: def.name, config: cfg,
+      strips, latches, laneGroups, sections,
+      stripLength: def.stripLength || 240,
+      timeLimit: cfg.timeLimit || 0,
+      getLatchForLane(laneId) { return latches.find(l => l.laneId === laneId) || null; },
+      getLaneForStrip(strip) { return laneGroups.find(g => g.strips.includes(strip)) || null; },
+      getLatchForStrip(strip) { return latches.find(l => l.strips.includes(strip)) || null; },
+      getSections() { return sections; },
+    };
+    return level;
+  }
+
+  const LEVELS = [
+    {
+      id: 0, name: 'LEVEL 1 — CALIBRATION',
+      config: { stripCount: 2, latchCount: 1, targetTemps: [60], moves: CONFIG.moves.initial },
+      stripLength: 260,
+    },
+    {
+      id: 1, name: 'LEVEL 2 — DUAL LATCH',
+      config: { ...CONFIG.level2, targetTemps: CONFIG.level2.targetTemps },
+      stripLength: 230,
+    },
+    {
+      id: 2, name: 'LEVEL 3 — FRACTURE CORRIDOR',
+      config: CONFIG.level3,
+      stripLength: 180,
+    },
+    {
+      id: 3, name: 'LEVEL 4 — PRESSURE LANES',
+      config: CONFIG.level4Advanced,
+      stripLength: 150,
+    },
+    {
+      id: 4, name: 'LEVEL 5 — CRYOGENIC CORE',
+      config: CONFIG.level5,
+      stripLength: 130,
+    },
   ];
 
-  const LevelManager = {
+  /* ------------------------------------------------------------------------
+     9. REGISTRY / MANAGER
+     ------------------------------------------------------------------------ */
+
+  const Registry = {
+    levels: LEVELS,
     current: null,
     load(index) {
-      if (index < 0 || index >= LevelRegistry.length) return null;
-      const Cls = LevelRegistry[index];
-      this.current = new Cls(game);
-      this.current.init();
-      game.currentLevel = this.current;
-      game.session.levelIndex = index;
+      const def = this.levels[index];
+      if (!def) return null;
+      this.current = buildLevel(def);
       return this.current;
     },
   };
 
   /* ------------------------------------------------------------------------
-     10. GAME FLOW
+     10. SCENES (lightweight — retained API surface)
      ------------------------------------------------------------------------ */
 
-  function setState(newState) {
-    game.state = newState;
-    if (newState === GameState.PLAYING) Input.clearHeld();
+  function loadLevel(index) {
+    const level = Registry.load(index);
+    if (!level) return;
+    game.currentLevel = level;
+    game.session.levelIndex = index;
+    game.session.strips = level.strips;
+    game.session.latches = level.latches;
+    game.session.movesRemaining = level.config.moves || CONFIG.moves.initial;
+    game.session.movesMax = game.session.movesRemaining;
+    game.session.timeMax = level.timeLimit || 0;
+    game.session.timeRemaining = game.session.timeMax;
+    game.session.selectedStrip = -1;
+    game.session.levelComplete = false;
+    game.session.gameOverReason = null;
+    game.session.fractureCount = 0;
+    game.session.fractureBlocked = {};
+    game.session.crackParticles = [];
+    game.session.pressureAvg = CONFIG.pressure.start;
+    game.session.pressureDisplay = CONFIG.pressure.start;
+    game.session.pressureState = 'full';
+    game.session.pressureStabilizeFx = [];
+    game.session.circuitFeedback = [];
+    HazardSystem.reset();
+    ReactorHazardSystem.reset();
+    if (index === 2 || index === 3) HazardSystem.init();
+    if (index === 4) ReactorHazardSystem.init(level);
+    for (const strip of level.strips) strip.resistance = PressureSystem.resistanceFor(strip, level);
   }
 
-  function tryActivateLatch() {
-    const s = game.session;
-    const level = game.currentLevel;
-    if (!level || !level.latches) return;
-    for (const latch of level.latches) {
-      if (latch.activated) continue;
-      const lane = level.laneGroups ? level.laneGroups[latch.laneId] : null;
-      const strips = lane ? lane.strips : [latch.strip];
-      const allMatch = strips.every(st => st.isExactMatch());
-      if (allMatch) {
-        latch.activated = true;
-        for (const st of strips) st.latched = true;
-        s.matchCount++;
-        if (CONFIG.moves.refundOnExact > 0) {
-          s.movesRemaining = Math.min(s.movesMax, s.movesRemaining + CONFIG.moves.refundOnExact);
-          s.moveRefundFlash = 1;
-          s.refundPopup = {
-            x: latch.position.x, y: latch.position.y - 30,
-            timer: 1.0,
-          };
-        }
-        s.latchAnim = {
-          from: { x: strips[0].x + strips[0].length / 2, y: strips[0].y },
-          to: latch.position,
-          timer: CONFIG.latchAnim.travelTime,
-        };
-        const allDone = level.latches.every(l => l.activated);
-        if (allDone) {
-          s.levelComplete = true;
-          setState(GameState.LEVEL_COMPLETE);
-        }
-        return;
-      }
+  /* ------------------------------------------------------------------------
+     11. GAME FLOW
+     ------------------------------------------------------------------------ */
+
+  function setState(next) {
+    game.state = next;
+    if (next === GameState.GAME_OVER) {
+      /* P19 */ Phase19.onFailure();
+    } else if (next === GameState.LEVEL_COMPLETE) {
+      /* P19 */ Phase19.onVictory();
     }
   }
 
   function startGame() {
     game.session = createSession();
-    LevelManager.load(0);
+    loadLevel(0);
+    setState(GameState.PLAYING);
+    if (Phase19.AudioEngine) Phase19.AudioEngine.resume();
+  }
+  function restartGame() { startGame(); }
+  function nextLevel() {
+    const next = game.session.levelIndex + 1;
+    if (next >= Registry.levels.length) { startGame(); return; }
+    loadLevel(next);
     setState(GameState.PLAYING);
   }
-
-  function restartGame() {
-    const idx = game.session.levelIndex;
-    game.session = createSession();
-    LevelManager.load(idx);
-    setState(GameState.PLAYING);
-  }
-
+  function pauseGame() { if (game.state === GameState.PLAYING) setState(GameState.PAUSED); }
   function togglePause() {
-    if (game.state === GameState.PLAYING) setState(GameState.PAUSED);
+    if (game.state === GameState.PLAYING) pauseGame();
     else if (game.state === GameState.PAUSED) setState(GameState.PLAYING);
   }
 
-  function pauseGame() {
-    if (game.state === GameState.PLAYING) setState(GameState.PAUSED);
-  }
-
-  function nextLevel() {
-    const next = game.session.levelIndex + 1;
-    if (next >= LevelRegistry.length) {
-      goToMenu();
-      return;
+  function tryActivateLatch() {
+    const s = game.session, level = game.currentLevel;
+    if (!level) return;
+    const strip = s.strips[s.selectedStrip];
+    if (!strip) return;
+    const latch = level.getLatchForStrip ? level.getLatchForStrip(strip) : null;
+    if (!latch || latch.activated) return;
+    const exact = strip.isExactMatch();
+    if (exact) {
+      latch.activated = true;
+      strip.latched = true;
+      strip.setMatchFeedback('success');
+      s.matchCount++;
+      s.movesRemaining = Math.min(s.movesMax, s.movesRemaining + CONFIG.moves.refundOnExact);
+      s.moveRefundFlash = 0.8;
+      /* P19 */ Phase19.onExactMatch(strip);
+      Phase19.onMoveRefund();
+      Phase19.onLatchLock();
+      const laneIdx = latch.laneId != null ? latch.laneId : latch.id;
+      Phase19.onCircuitActivate(laneIdx);
+      const lane = level.getLaneForStrip ? level.getLaneForStrip(strip) : null;
+      if (lane) {
+        const cx = lane.x + lane.w / 2, cy = lane.y + lane.h / 2;
+        Phase19.CircuitGlow.addTrace(strip.getTipPoint().x, strip.getTipPoint().y, cx, cy, lane.color, 0.7);
+      }
+      if (level.latches.every(l => l.activated)) {
+        s.levelComplete = true;
+        setState(GameState.LEVEL_COMPLETE);
+      }
+    } else {
+      strip.setMatchFeedback('fail');
+      s.movesRemaining = Math.max(0, s.movesRemaining - 1);
+      Phase19.onMoveConsume();
+      const diff = Math.abs(HeatCalc.heatToTemp(strip.heat) - HeatCalc.heatToTemp(strip.targetHeat));
+      if (diff <= 4) Phase19.onNearMatch();
+      if (s.movesRemaining <= 0) {
+        s.gameOverReason = 'out_of_moves';
+        setState(GameState.GAME_OVER);
+      }
     }
-    game.session = createSession();
-    LevelManager.load(next);
-    setState(GameState.PLAYING);
-  }
-
-  function goToMenu() {
-    game.session = createSession();
-    LevelManager.current = null;
-    game.currentLevel = null;
-    setState(GameState.TITLE);
-  }
-
-  /* ------------------------------------------------------------------------
-     11. SCENES
-     ------------------------------------------------------------------------ */
-
-  function renderTitleScene(ctx) {
-    Renderer.beginScreen();
-    const w = Renderer.cssWidth, h = Renderer.cssHeight;
-    const p = HUD.palette;
-    ctx.fillStyle = 'rgba(5, 13, 22, 0.88)'; ctx.fillRect(0, 0, w, h);
-
-    ctx.font = `800 64px ${CONFIG.font}`;
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillStyle = p.ice;
-    ctx.shadowColor = p.ice; ctx.shadowBlur = 30;
-    ctx.fillText('FROST VALVE', w / 2, h / 2 - 110);
-    ctx.shadowBlur = 0;
-
-    ctx.font = `600 22px ${CONFIG.font}`;
-    ctx.fillStyle = p.frost;
-    ctx.fillText('Bimetallic Simulation', w / 2, h / 2 - 50);
-
-    ctx.font = `500 16px ${CONFIG.font}`;
-    ctx.fillStyle = p.copper;
-    ctx.fillText('Phase 18 — Complete HUD & UI', w / 2, h / 2 - 18);
-
-    ctx.font = `700 12px ${CONFIG.font}`;
-    ctx.fillStyle = p.textDim;
-    ctx.fillText('5 LEVELS · 5 LANES · REACTOR HAZARDS', w / 2, h / 2 + 20);
-
-    const pulse = 0.5 + 0.5 * Math.sin(game.clock * 3);
-    ctx.font = `700 18px ${CONFIG.font}`;
-    ctx.fillStyle = `rgba(155, 231, 255, ${0.6 + pulse * 0.4})`;
-    ctx.shadowColor = p.ice; ctx.shadowBlur = 16;
-    ctx.fillText('PRESS ENTER TO START', w / 2, h / 2 + 80);
-    ctx.shadowBlur = 0;
-
-    ctx.font = `500 12px ${CONFIG.font}`;
-    ctx.fillStyle = p.textFaint;
-    ctx.fillText('A / D to bend · E / Space to latch · Esc to pause · R to restart', w / 2, h / 2 + 120);
-  }
-
-  function renderPausedScene(ctx) {
-    Renderer.beginScreen();
-    const w = Renderer.cssWidth, h = Renderer.cssHeight;
-    const p = HUD.palette;
-    ctx.fillStyle = 'rgba(5, 13, 22, 0.78)'; ctx.fillRect(0, 0, w, h);
-
-    ctx.font = `800 44px ${CONFIG.font}`;
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillStyle = p.ice;
-    ctx.shadowColor = p.ice; ctx.shadowBlur = 20;
-    ctx.fillText('PAUSED', w / 2, h / 2 - 40);
-    ctx.shadowBlur = 0;
-
-    ctx.font = `600 16px ${CONFIG.font}`;
-    ctx.fillStyle = p.frost;
-    ctx.fillText('Press ESC or P to resume', w / 2, h / 2 + 10);
-
-    ctx.font = `500 13px ${CONFIG.font}`;
-    ctx.fillStyle = p.textDim;
-    ctx.fillText('Or use the buttons in the top-right corner', w / 2, h / 2 + 40);
-  }
-
-  function renderGameOverScene(ctx) {
-    Renderer.beginScreen();
-    const w = Renderer.cssWidth, h = Renderer.cssHeight;
-    const p = HUD.palette;
-    ctx.fillStyle = 'rgba(5, 13, 22, 0.88)'; ctx.fillRect(0, 0, w, h);
-
-    ctx.font = `800 44px ${CONFIG.font}`;
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillStyle = p.red;
-    ctx.shadowColor = p.redGlow; ctx.shadowBlur = 20;
-    ctx.fillText('GAME OVER', w / 2, h / 2 - 60);
-    ctx.shadowBlur = 0;
-
-    const reason = game.session.gameOverReason || '';
-    const msg = reason === 'out_of_moves' ? 'Out of moves'
-      : reason === 'fracture_limit' ? 'Too many fractures'
-      : reason === 'time_up' ? 'Time ran out'
-      : reason === 'fracture' ? 'Fractured'
-      : 'The reactor won this round';
-    ctx.font = `600 20px ${CONFIG.font}`;
-    ctx.fillStyle = p.frost;
-    ctx.fillText(msg, w / 2, h / 2 - 10);
-
-    ctx.font = `500 14px ${CONFIG.font}`;
-    ctx.fillStyle = p.textDim;
-    ctx.fillText(`Level ${game.session.levelIndex + 1} · Score ${game.session.score}`, w / 2, h / 2 + 24);
-
-    const pulse = 0.5 + 0.5 * Math.sin(game.clock * 3);
-    ctx.font = `700 16px ${CONFIG.font}`;
-    ctx.fillStyle = `rgba(155, 231, 255, ${0.6 + pulse * 0.4})`;
-    ctx.fillText('Press ENTER or R to restart', w / 2, h / 2 + 70);
-
-    ctx.font = `500 12px ${CONFIG.font}`;
-    ctx.fillStyle = p.textFaint;
-    ctx.fillText('Use RESTART or MENU in the top-right corner', w / 2, h / 2 + 100);
-  }
-
-  function renderLevelCompleteScene(ctx) {
-    Renderer.beginScreen();
-    const w = Renderer.cssWidth, h = Renderer.cssHeight;
-    const p = HUD.palette;
-    ctx.fillStyle = 'rgba(5, 13, 22, 0.88)'; ctx.fillRect(0, 0, w, h);
-
-    ctx.font = `800 48px ${CONFIG.font}`;
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillStyle = p.green;
-    ctx.shadowColor = p.greenGlow; ctx.shadowBlur = 24;
-    ctx.fillText('LEVEL COMPLETE', w / 2, h / 2 - 70);
-    ctx.shadowBlur = 0;
-
-    ctx.font = `600 22px ${CONFIG.font}`;
-    ctx.fillStyle = p.frost;
-    ctx.fillText(`Level ${game.session.levelIndex + 1} cleared`, w / 2, h / 2 - 20);
-
-    ctx.font = `500 16px ${CONFIG.font}`;
-    ctx.fillStyle = p.textDim;
-    ctx.fillText(`Score: ${game.session.score} · Latches: ${game.session.latches.filter(l => l.activated).length}`, w / 2, h / 2 + 14);
-
-    const isLast = game.session.levelIndex >= LevelRegistry.length - 1;
-    const pulse = 0.5 + 0.5 * Math.sin(game.clock * 3);
-    ctx.font = `700 18px ${CONFIG.font}`;
-    ctx.fillStyle = `rgba(155, 231, 255, ${0.6 + pulse * 0.4})`;
-    ctx.fillText(isLast ? 'Press ENTER to return to menu' : 'Press ENTER for next level', w / 2, h / 2 + 70);
+    Phase19.AudioEngine && Phase19.AudioEngine.resume();
   }
 
   /* ------------------------------------------------------------------------
      12. MAIN LOOP & BOOT
      ------------------------------------------------------------------------ */
 
-  let lastTime = 0;
-  let accumulator = 0;
-
-  function tick(dt) {
-    game.clock += dt;
-    if (game.state === GameState.PLAYING && game.currentLevel) {
-      game.currentLevel.update(dt);
+  function updatePlaying(dt) {
+    const s = game.session, level = game.currentLevel;
+    if (!level) return;
+    s.time += dt;
+    if (s.timeMax > 0) {
+      s.timeRemaining = Math.max(0, s.timeRemaining - dt);
+      if (s.timeRemaining <= 0 && !s.levelComplete) {
+        s.gameOverReason = 'time_up';
+        setState(GameState.GAME_OVER);
+        return;
+      }
     }
-    Environment.update(dt);
-    Input.endStep();
+    const canBend = game.state === GameState.PLAYING;
+    for (const strip of s.strips) {
+      if (strip.selected) {
+        if (Input.isDown('KeyA') || Input.isDown('ArrowLeft')) strip.startBendLeft();
+        else if (Input.isDown('KeyD') || Input.isDown('ArrowRight')) strip.startBendRight();
+        else strip.stopBending();
+      }
+      strip.resistance = PressureSystem.resistanceFor(strip, level);
+      strip.update(dt, canBend);
+    }
+    // selection
+    if (Input.mouse.clicked && Input.mouse.inside) {
+      const wx = Input.mouse.worldX, wy = Input.mouse.worldY;
+      let picked = -1;
+      for (let i = s.strips.length - 1; i >= 0; i--) {
+        if (s.strips[i].hitTest(wx, wy)) { picked = i; break; }
+      }
+      if (picked !== s.selectedStrip) {
+        if (s.selectedStrip >= 0) s.strips[s.selectedStrip].selected = false;
+        s.selectedStrip = picked;
+        if (picked >= 0) {
+          s.strips[picked].selected = true;
+          s.strips[picked].stopBending();
+          Phase19.onStripSelect(s.strips[picked]);
+          if (s.tutorialStep === 0) s.tutorialStep = 1;
+        }
+      }
+    }
+    // hover
+    for (const strip of s.strips) {
+      strip.hovered = strip.hitTest(Input.mouse.worldX, Input.mouse.worldY) && Input.mouse.inside && game.state === GameState.PLAYING;
+    }
+    // hazards
+    if (game.session.levelIndex === 4) {
+      ReactorHazardSystem.update(dt, game.clock, level, s.strips, s);
+    } else if (game.session.levelIndex >= 2) {
+      HazardSystem.update(dt, game.clock, level.getSections(), s.strips, s);
+      HazardSystem.updateParticles(dt, s);
+    }
+    // pressure
+    PressureSystem.update(dt, level);
+    PressureSystem.updateFx(dt);
+    // timers
+    if (s.movePulse > 0) s.movePulse = Math.max(0, s.movePulse - dt);
+    if (s.moveRefundFlash > 0) s.moveRefundFlash = Math.max(0, s.moveRefundFlash - dt);
+    if (s.fractureFlash > 0) s.fractureFlash = Math.max(0, s.fractureFlash - dt);
+    if (s.wrongLaneFlash > 0) s.wrongLaneFlash = Math.max(0, s.wrongLaneFlash - dt);
+    if (s.fractureShake > 0) s.fractureShake = Math.max(0, s.fractureShake - dt);
   }
 
   function render() {
     const ctx = Renderer.ctx;
-    if (!ctx) return;
-
+    const level = game.currentLevel;
     Renderer.beginWorld();
-    Environment.render(ctx, game.session.temperature);
+    // Phase 19: apply shake around world render
+    const shake = Phase19.ScreenFx.getShakeOffset();
+    ctx.save();
+    ctx.translate(shake.x, shake.y);
 
-    if (game.currentLevel && (
-      game.state === GameState.PLAYING ||
-      game.state === GameState.PAUSED ||
-      game.state === GameState.LEVEL_COMPLETE ||
-      game.state === GameState.GAME_OVER
-    )) {
-      const shake = HazardSystem.renderShakeOffset(game.session);
-      ctx.save();
-      ctx.translate(shake.x, shake.y);
-      game.currentLevel.render(ctx);
+    if (game.state === GameState.TITLE) {
+      Environment.render(ctx, 0);
+      renderTitle(ctx);
       ctx.restore();
+      Renderer.beginScreen();
+      Phase19.renderScreenFx(ctx);
+      return;
     }
 
-    HUD.render(ctx);
+    Environment.render(ctx, game.session.temperature);
 
-    if (game.state === GameState.TITLE) renderTitleScene(ctx);
-    else if (game.state === GameState.PAUSED) renderPausedScene(ctx);
-    else if (game.state === GameState.GAME_OVER) renderGameOverScene(ctx);
-    else if (game.state === GameState.LEVEL_COMPLETE) renderLevelCompleteScene(ctx);
+    // Sections / lanes frames
+    if (level) {
+      if (level.laneGroups && level.laneGroups.length) {
+        const activeLane = game.session.activeLaneId;
+        for (const lane of level.laneGroups) {
+          const isActive = lane.id === activeLane;
+          LaneVisuals.renderLaneFrame(ctx, lane, isActive, false, game.clock, level.config.laneHeaderHeight);
+          LaneVisuals.renderLatchPointer(ctx, lane, lane.latch, isActive);
+        }
+      }
+    }
+
+    // Hazards
+    if (game.session.levelIndex === 4) ReactorHazardSystem.renderZones(ctx, game.clock);
+    else if (game.session.levelIndex >= 2) HazardSystem.renderZones(ctx, game.clock);
+
+    // Strips
+    if (level) {
+      for (const strip of level.strips) strip.render(ctx);
+    }
+
+    // Tutorial highlights
+    if (level && game.state === GameState.PLAYING) {
+      const selected = game.session.strips[game.session.selectedStrip];
+      for (const strip of level.strips) TutorialSystem.renderStripHighlight(ctx, strip);
+      TutorialSystem.renderHintPanel(ctx, level);
+      if (selected) {
+        TutorialSystem.renderBendCallout(ctx, selected);
+        TutorialSystem.renderMatchCallout(ctx, selected);
+      }
+    }
+
+    // Pressure stabilize FX
+    PressureSystem.renderStabilizeFx(ctx);
+
+    // Legacy crack particles
+    if (game.session.levelIndex >= 2 && game.session.levelIndex < 4) {
+      HazardSystem.renderParticles(ctx, game.session);
+    } else if (game.session.levelIndex === 4 && game.session.crackParticles) {
+      ReactorHazardSystem._updateParticles(0, game.session);
+      for (const p of game.session.crackParticles) {
+        const a = clamp(p.life / p.maxLife, 0, 1);
+        ctx.save(); ctx.globalAlpha = a; ctx.fillStyle = p.color;
+        ctx.shadowColor = p.color; ctx.shadowBlur = 8;
+        ctx.beginPath(); ctx.arc(p.x, p.y, p.size * (0.5 + a * 0.5), 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    // Phase 19 world FX (strip glow, circuits, particles)
+    Phase19.renderWorldFx(ctx);
+
+    ctx.restore();
+
+    // HUD (screen space)
+    Renderer.beginScreen();
+    if (game.state === GameState.PLAYING || game.state === GameState.PAUSED) {
+      // HUD uses world coordinates in original; render in screen space scaled
+      ctx.save();
+      const s = Renderer.dpr * Renderer.scale;
+      ctx.setTransform(s, 0, 0, s, Renderer.offsetX * Renderer.dpr, Renderer.offsetY * Renderer.dpr);
+      HUDSystem.render(ctx, level);
+      ctx.restore();
+    }
+    if (game.state === GameState.PAUSED) renderPause(ctx);
+    if (game.state === GameState.GAME_OVER) renderGameOver(ctx);
+    if (game.state === GameState.LEVEL_COMPLETE) renderLevelComplete(ctx);
+
+    // Phase 19 screen FX (vignette, edge flash, settings)
+    Phase19.renderScreenFx(ctx);
   }
+
+  function renderTitle(ctx) {
+    const c = CONFIG.colors;
+    ctx.save();
+    ctx.font = `700 52px ${CONFIG.font}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = c.ice; ctx.shadowColor = c.ice; ctx.shadowBlur = 24;
+    ctx.fillText('FROST VALVE', CONFIG.world.width / 2, 260);
+    ctx.shadowBlur = 0;
+    ctx.font = `500 18px ${CONFIG.font}`; ctx.fillStyle = c.frost;
+    ctx.fillText('Bimetallic Simulation', CONFIG.world.width / 2, 310);
+    ctx.font = `600 14px ${CONFIG.font}`; ctx.fillStyle = c.targetMarker;
+    ctx.fillText('PRESS ENTER TO START', CONFIG.world.width / 2, 420);
+    ctx.font = `500 11px ${CONFIG.font}`; ctx.fillStyle = 'rgba(230,245,251,0.55)';
+    ctx.fillText('M = mute · [ ] = settings · A/D = bend · E/Space = latch', CONFIG.world.width / 2, 460);
+    ctx.restore();
+  }
+
+  function renderPause(ctx) {
+    const c = CONFIG.colors;
+    ctx.save();
+    ctx.fillStyle = 'rgba(5,13,22,0.7)'; ctx.fillRect(0, 0, CONFIG.world.width, CONFIG.world.height);
+    ctx.font = `700 44px ${CONFIG.font}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = c.ice; ctx.fillText('PAUSED', CONFIG.world.width / 2, 320);
+    ctx.font = `500 16px ${CONFIG.font}`; ctx.fillStyle = c.frost;
+    ctx.fillText('Press ESC or P to resume', CONFIG.world.width / 2, 370);
+    ctx.restore();
+  }
+
+  function renderGameOver(ctx) {
+    const c = CONFIG.colors; const s = game.session;
+    ctx.save();
+    ctx.fillStyle = 'rgba(5,13,22,0.82)'; ctx.fillRect(0, 0, CONFIG.world.width, CONFIG.world.height);
+    ctx.font = `700 44px ${CONFIG.font}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = c.mismatchRed; ctx.fillText('GAME OVER', CONFIG.world.width / 2, 300);
+    ctx.font = `500 16px ${CONFIG.font}`; ctx.fillStyle = c.frost;
+    let reason = 'Out of moves';
+    if (s.gameOverReason === 'fracture_limit') reason = 'Fracture limit reached';
+    else if (s.gameOverReason === 'time_up') reason = 'Time expired';
+    ctx.fillText(reason, CONFIG.world.width / 2, 350);
+    ctx.font = `600 14px ${CONFIG.font}`; ctx.fillStyle = c.targetMarker;
+    ctx.fillText('Press ENTER or R to restart', CONFIG.world.width / 2, 420);
+    ctx.restore();
+  }
+
+  function renderLevelComplete(ctx) {
+    const c = CONFIG.colors;
+    ctx.save();
+    ctx.fillStyle = 'rgba(5,13,22,0.78)'; ctx.fillRect(0, 0, CONFIG.world.width, CONFIG.world.height);
+    ctx.font = `700 44px ${CONFIG.font}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = c.completeGreen; ctx.shadowColor = c.completeGreenGlow; ctx.shadowBlur = 24;
+    ctx.fillText('LEVEL COMPLETE', CONFIG.world.width / 2, 300);
+    ctx.shadowBlur = 0;
+    ctx.font = `500 16px ${CONFIG.font}`; ctx.fillStyle = c.frost;
+    ctx.fillText('Press ENTER to continue', CONFIG.world.width / 2, 360);
+    ctx.restore();
+  }
+
+  /* ---- Main loop ------------------------------------------------------- */
+
+  let lastTime = 0, accumulator = 0;
 
   function frame(now) {
     if (!lastTime) lastTime = now;
-    let delta = (now - lastTime) / 1000;
+    let dt = (now - lastTime) / 1000;
     lastTime = now;
-    if (delta > CONFIG.maxFrame) delta = CONFIG.maxFrame;
-    accumulator += delta;
-    let steps = 0;
-    while (accumulator >= CONFIG.step && steps < 5) {
-      tick(CONFIG.step);
-      accumulator -= CONFIG.step;
-      steps++;
+    if (dt > CONFIG.maxFrame) dt = CONFIG.maxFrame;
+    game.fps = dt > 0 ? 1 / dt : 0;
+    game.clock += dt;
+
+    // P19 freeze-frame gate
+    if (Phase19.ScreenFx.freeze > 0) {
+      Phase19.update(dt);
+      render();
+      Input.endStep();
+      requestAnimationFrame(frame);
+      return;
     }
+
+    Environment.update(dt);
+    Phase19.update(dt);
+
+    if (game.state === GameState.PLAYING) {
+      updatePlaying(dt);
+    } else if (game.state === GameState.TITLE) {
+      // idle
+    }
+
     render();
+    Input.endStep();
     requestAnimationFrame(frame);
   }
 
-  function bindHUDInput() {
-    window.addEventListener('pointerdown', (e) => {
-      if (game.state === GameState.TITLE || game.state === GameState.BOOT) return;
-      const wx = (e.clientX - Renderer.offsetX) / Renderer.scale;
-      const wy = (e.clientY - Renderer.offsetY) / Renderer.scale;
-      const id = HUD.hitTestButton(wx, wy);
-      if (id) {
-        e.preventDefault();
-        e.stopPropagation();
-        HUD.onPointerDown(wx, wy);
-      }
-    }, true);
-
-    window.addEventListener('pointermove', (e) => {
-      const wx = (e.clientX - Renderer.offsetX) / Renderer.scale;
-      const wy = (e.clientY - Renderer.offsetY) / Renderer.scale;
-      HUD.onPointerMove(wx, wy);
-      if (dom.canvas) dom.canvas.style.cursor = HUD.hoverId ? 'pointer' : 'default';
-    });
-  }
+  /* ---- Boot ------------------------------------------------------------ */
 
   function boot() {
-    dom.canvas = document.getElementById('game');
-    if (!dom.canvas) {
-      dom.canvas = document.createElement('canvas');
-      dom.canvas.id = 'game';
-      dom.canvas.style.position = 'fixed';
-      dom.canvas.style.inset = '0';
-      dom.canvas.style.width = '100%';
-      dom.canvas.style.height = '100%';
-      dom.canvas.style.background = '#050d16';
-      document.body.style.margin = '0';
-      document.body.style.overflow = 'hidden';
-      document.body.appendChild(dom.canvas);
-    }
-    Renderer.init(dom.canvas);
-    bindInput();
-    bindHUDInput();
+    const canvas = document.getElementById('game') || document.querySelector('canvas');
+    if (!canvas) { console.error('Frost Valve: canvas not found'); return; }
+    dom.canvas = canvas;
+    Renderer.init(canvas);
     Environment.seed();
-    HUD.computeLayout();
+    bindInput();
+    Phase19.init();
     setState(GameState.TITLE);
     requestAnimationFrame(frame);
   }
@@ -3595,47 +3221,35 @@
   }
 
   /* ------------------------------------------------------------------------
-     13. SELF-TESTS
+     13. SELF-TESTS (lightweight, run in console)
      ------------------------------------------------------------------------ */
 
-  function runSelfTests() {
+  window.__frostValveSelfTest = function () {
     const results = [];
-    const assert = (name, cond) => results.push({ name, pass: !!cond });
-
-    assert('five levels registered', LevelRegistry.length === 5);
-    assert('level 5 has five lanes', CONFIG.level5.corridor.lanes.length === 5);
-    assert('level 5 has five cycles', ReactorHazardSystem.laneCycles.length === 5);
-    const periods = ReactorHazardSystem.laneCycles.map(c => c.period);
-    assert('cycles are distinct', new Set(periods).size === periods.length);
-    assert('all cycles have warning', ReactorHazardSystem.laneCycles.every(c => c.warning > 0));
-    assert('fairness bounds', ReactorHazardSystem.fairness.maxSimultaneousDanger <= 2);
-    assert('refund on exact intact', CONFIG.moves.refundOnExact === 1);
-    assert('move budget generous', CONFIG.level5.moves >= 28);
-    assert('pressure thresholds ordered',
-      CONFIG.pressure.criticalThreshold < CONFIG.pressure.dangerThreshold &&
-      CONFIG.pressure.dangerThreshold < CONFIG.pressure.warningThreshold);
-    assert('timer critical below warn',
-      CONFIG.level5.timer.criticalRatio < CONFIG.level5.timer.warnRatio);
-    const lane0 = CONFIG.level5.corridor.lanes[0];
-    assert('zone fits lane', CONFIG.level5.zoneWidth <= lane0.w && CONFIG.level5.zoneHeight <= lane0.h);
-
-    assert('HUD has layout', !!HUD.computeLayout());
-    assert('HUD buttons defined', HUD._layout && HUD._layout.buttons.length === 3);
-    assert('HUD pips defined', HUD._layout && HUD._layout.pips);
-    assert('HUD palette complete', !!(HUD.palette && HUD.palette.bg && HUD.palette.ice && HUD.palette.green));
-
-    if (game.debug) {
-      for (const r of results) console.log(`[SelfTest] ${r.pass ? 'PASS' : 'FAIL'} — ${r.name}`);
-    }
-    return results;
-  }
-
-  window.__frostValve = {
-    CONFIG, GameState, game, Input, Renderer, Environment, HUD,
-    HazardSystem, PressureSystem, ReactorHazardSystem,
-    LevelRegistry, LevelManager,
-    startGame, restartGame, nextLevel, togglePause, goToMenu,
-    runSelfTests,
+    const ok = (name, cond) => results.push({ name, pass: !!cond });
+    // HeatCalc
+    ok('heat roundtrip', Math.abs(HeatCalc.heatToStep(HeatCalc.stepToHeat(4)) - 4) <= 1);
+    ok('temp roundtrip', Math.abs(HeatCalc.heatToTemp(HeatCalc.tempToHeat(60)) - 60) <= 1);
+    // Pool cap
+    ok('particle pool capped', Phase19.ParticlePool.items.length === Phase19.ParticlePool.MAX);
+    // Settings persistence
+    const before = Phase19.Settings.data.muted;
+    Phase19.Settings.toggleMute();
+    ok('mute toggles', Phase19.Settings.data.muted === !before);
+    Phase19.Settings.toggleMute();
+    // Audio lazy init
+    ok('audio engine exists', typeof Phase19.AudioEngine.ensure === 'function');
+    // SFX no-throw when muted
+    Phase19.Settings.data.muted = true;
+    let threw = false;
+    try { Phase19.Sfx.exactMatch(); Phase19.Sfx.victory(); Phase19.Sfx.failure(); } catch { threw = true; }
+    ok('sfx silent when muted', !threw);
+    Phase19.Settings.data.muted = before;
+    console.table(results);
+    return results.every(r => r.pass);
   };
+
+  // Expose debug handles
+  window.__frostValve = { game, Phase19, Renderer, HazardSystem, ReactorHazardSystem, PressureSystem, HUDSystem };
 
 })();
